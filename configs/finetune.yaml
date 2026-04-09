@@ -1,0 +1,27 @@
+# S-JEPA Finetuning Configuration
+task: "NTU-120 Action Classification"
+device: "cuda"
+
+data:
+  paths:
+    - "D:/vjepa2-main/DATA/nturgb+d_skeletons"
+    - "D:/vjepa2-main/DATA/nturgb+d120_skeletons"
+  max_frames: 120      # Đúng theo bài báo S-JEPA ECCV 2024
+  protocol: "xsub"     # Cross-Subject evaluation protocol
+
+model:
+  num_classes: 120
+  embed_dim: 384 # Giữ nguyên ViT-Base
+  pretrained_path: "checkpoints/sjepa_pro_ep100.pth"  # [Sửa lỗi] Tên file do code Pretrain nhả ra là sjepa_pro_ep100.pth
+
+training:
+  epochs: 60            # Đủ để head học tới đỉnh
+  batch_size: 64        # (RTX 3090 dồn được 64 dễ dàng)
+  lr_encoder: 0.00004   # Scale x4 với Batch Size
+  lr_classifier: 0.004  # Scale x4 với Batch Size
+  weight_decay: 0.01
+  save_every: 10
+
+wandb:
+  project: "ntu-classifier"
+  name: "vjepa_pro_finetune"

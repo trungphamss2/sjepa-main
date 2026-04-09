@@ -1,0 +1,15 @@
+# Loại bỏ các thư mục dữ liệu nặng
+# Chặn toàn bộ nội dung bên trong thư mục DATA
+DATA/*
+
+# Ngoại trừ file này (dấu ! dùng để lấy lại file)
+!DATA/missing_skeletons.txt
+dataset/
+wandb/
+
+# Loại bỏ file rác của Python
+__pycache__/
+*.pyc
+
+# Loại bỏ thư mục con bị lồng (nếu có)
+sjepa-main/
