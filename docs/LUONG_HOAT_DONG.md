@@ -1,6 +1,6 @@
 # 📖 LUỒNG HOẠT ĐỘNG HỆ THỐNG S-JEPA
 > **Đồ án tốt nghiệp** — Nhận diện Hành động Toàn thân sử dụng Skeleton-JEPA (ECCV 2024)  
-> **Cập nhật lần cuối:** 03/04/2026 — Đã đồng bộ hoàn toàn với bài báo gốc.
+> **Cập nhật lần cuối:** 13/04/2026 — Đồng bộ hoàn toàn với bài báo gốc.
 
 ---
 
@@ -12,15 +12,11 @@
           ┌────────────────┼────────────────┐
           ▼                ▼                ▼
    --mode preprocess  --mode pretrain  --mode finetune
-          │                │                │
+          │            --config ...     --config ...
   scripts/               train.py       finetune.py
   preprocess_ntu.py        │                │
-                    configs/pretrain  configs/finetune
-                         .yaml             .yaml
-                           │                │
-                           ▼                ▼
-                      SJEPA Model      Classifier
-                    (Foundation)     (120 hành động)
+                    configs/pretrain_  configs/finetune_
+                    ntu{60,120}_x*.yaml  ntu{60,120}_x*.yaml
 ```
 
 ---
@@ -33,8 +29,8 @@
 ### Định dạng tên file NTU:
 ```
 S001C001P001R001A001.skeleton
-│    │    │    │    └── Action:  A001 = "uống nước" ... A120
-│    │    │    └── Replay:  R001 = lần quay thứ 1
+│    │    │    │    └── Action:  A001="uống nước" ... A120
+│    │    │    └── Replay:  R001 = lần quay 1
 │    │    └── Person:  P001 = người số 1  (dùng cho X-Sub)
 │    └── Camera: C001 = góc quay số 1   (dùng cho X-View)
 └── Setup:   S001 = thiết lập số 1     (dùng cho X-Set)
@@ -46,74 +42,86 @@ File .skeleton thô
       │
       ▼  Đọc 25 khớp × 3D (x, y, z) mỗi frame
       │
-      ▼  Centering: SpineBase của mỗi người làm gốc tọa độ độc lập
-      │  root = raw[:, :, 0:1, :] -> skeleton = raw - root
+      ▼  Centering: SpineBase làm gốc tọa độ
+      │  root = raw[:,:,0:1,:] → skeleton = raw - root
       │
-      ▼  Multi-Subject Normalization & Reshape
-      │  [T, 25, 3] (1 người) → Padding Zero nếu cần → [T, 2, 25, 3] → [2, T, 75]
+      ▼  Multi-Subject Reshape
+      │  [T, 25, 3] → [T, 2, 25, 3] → [2, T, 75]
       │
-      ▼  Lưu thành file .npy (nạp lại nhanh hơn lần sau)
+      ▼  Lọc file trong missing_skeletons.txt (self.blacklist)
+      │
+      ▼  Lưu thành file .npy
 ```
 
 ---
 
 ## GIAI ĐOẠN 1 — PRE-TRAINING (Học không giám sát)
 
-**File:** `train.py`  
-**Lệnh:** `python main.py --mode pretrain`  
-**Config:** `configs/pretrain.yaml`
+**File:** `train.py` | **Config:** `configs/pretrain_ntu{60,120}_x*.yaml`
+
+### Lệnh chạy (4 protocol riêng biệt — tránh data leak):
+```bash
+python main.py --mode pretrain --config configs/pretrain_ntu60_xsub.yaml
+python main.py --mode pretrain --config configs/pretrain_ntu60_xview.yaml
+python main.py --mode pretrain --config configs/pretrain_ntu120_xsub.yaml
+python main.py --mode pretrain --config configs/pretrain_ntu120_xset.yaml
+```
 
 ### Mục tiêu:
-Huấn luyện AI học **biểu diễn đặc trưng** từ 114,000 đoạn video xương mà **không cần nhãn**. Sau giai đoạn này, AI "hiểu" được cách con người vận động.
+Mỗi config chỉ dùng **train split** của protocol tương ứng — không để test data "nhìn thấy" quá trình học.
 
 ---
 
 ### BƯỚC 1.1 — Nạp và Chuẩn hóa Dữ liệu
 
-**File:** `src/datasets/ntu_dataset.py` → Class `SJEPA_UnsupervisedDataset`
+**File:** `src/datasets/ntu_dataset.py` → `SJEPA_UnsupervisedDataset`
 
 ```
-File .npy trên ổ cứng  [T_raw, 75]
-         │
-         ▼  [FIX #1] Random Temporal Crop — MỚI theo bài báo
-         │  Ngẫu nhiên lấy đoạn [50%, 100%] của clip gốc
-         │  → AI thấy "các phần" khác nhau của cùng hành động mỗi lần học
-         │  crop_ratio = uniform(0.5, 1.0)
-         │  skeleton = skeleton[start : start + crop_len]
-         │
-         ▼  Bilinear Resize về T = 120 frames — đúng bài báo
-         │  Co/giãn đều toàn clip (KHÔNG pad bằng số 0)
-         │
-         ▼  Skeleton chuẩn hóa  [120, 75]
+File .npy [T_raw, 150]
+      │
+      ▼  Lọc theo protocol (training split):
+      │  xsub  → chỉ giữ training subject IDs
+      │  xview → chỉ giữ Camera C002 & C003
+      │  xset  → chỉ giữ Setup ID chẵn
+      │
+      ▼  Random Temporal Crop — đúng bài báo
+      │  crop_ratio = uniform(0.5, 1.0)
+      │  Mỗi epoch AI thấy đoạn clip khác nhau
+      │  → Buộc học bản chất hành động, không phụ thuộc vị trí
+      │
+      ▼  Bilinear Resize về T = 120 frames
+      │
+      ▼  Skeleton chuẩn hóa [120, 150]
 ```
-
-**Tại sao Random Crop lại quan trọng?**
-- Không có crop: AI luôn thấy 100% clip → dễ bị "học vẹt" theo thứ tự cố định.
-- Có crop: Mỗi Epoch AI thấy clip ở **60%**, lần sau **80%**, lần sau **95%** → buộc AI phải hiểu **bản chất** hành động, không phụ thuộc điểm bắt đầu/kết thúc.
 
 ---
 
-### BƯỚC 1.2 — Motion-Aware Masking (Che Mặt Nạ Thông Minh)
+### BƯỚC 1.2 — Motion-Aware Masking (Segment-based)
 
 **File:** `src/datasets/ntu_dataset.py` → `motion_aware_masking()`
 
 ```
-Skeleton [120, 75]
+Skeleton [120, 150]
      │
-     ▼  Tính chuyển động mỗi frame:
-     │  motion[t] = |skeleton[t] - skeleton[t-1]|.sum()
-     │  → Kết quả: mảng 120 số, mỗi số = mức độ chuyển động frame đó
+     ▼  Chia thành 30 segments (mỗi segment = 4 frames LIÊN TIẾP)
+     │  Segment 0: frames [0,1,2,3]
+     │  Segment 1: frames [4,5,6,7]
+     │  ...
+     │  Segment 29: frames [116,117,118,119]
      │
-     ▼  Sắp xếp 120 frames theo motion GIẢM DẦN (không phải theo thời gian!)
-     │  [f47(motion=8.7), f12(5.1), f83(3.2), f5(2.3), ...]
-     │                                           ↑ frame số 5 dù đứng đầu,
-     │                                             nhưng motion thấp → bị đẩy xuống cuối
+     ▼  Tính motion mỗi segment = tổng |Δ tọa độ| của 4 frames
      │
-     ├── TOP 60 frames (motion CAO nhất, nằm rải rác trong clip) → TARGET (bị che)
-     └── BOT 60 frames (motion THẤP nhất, nằm rải rác trong clip) → CONTEXT (AI được nhìn)
-```
+     ▼  Sắp xếp 30 segments theo motion GIẢM DẦN
+     │
+     ├── TOP 27 segments (motion CAO) → TARGET bị che   (27×4 = 108 frames)
+     └── BOT  3 segments (motion THẤP) → CONTEXT nhìn thấy (3×4 = 12 frames)
 
-**Thông số:** `mask_ratio = 0.9` — Mức độ che cực hạn giống nguyên bản bài báo để mô hình học nội suy vật lý chống học vẹt.
+Tại sao phải segment-based (l=4)?
+  Frame-level (cũ): Che frame 5, nhìn thấy frame 4 và 6
+  → Predictor "lười": lấy trung bình frame 4+6 → đoán frame 5 (temporal leakage)
+  Segment-based (đúng): Che frames 5-6-7-8 cùng lúc
+  → Predictor mù hoàn toàn đoạn đó → buộc học dynamics thực sự
+```
 
 ---
 
@@ -123,152 +131,153 @@ Skeleton [120, 75]
 
 ```
 Skeleton gốc [120, 25, 3]
-       │
-       ├─────────────────────────────────────┐
-       ▼                                     ▼
- View 1: x_teacher (Gốc)           View 2: x_student (Biến đổi)
- Không thay đổi                    3 phép biến đổi hình học:
- [120, 75]                         1. Rodrigues Rotation (xoay ±30°)
-                                   2. Spatial Flip (lật gương, p=0.5)
-                                   3. Jitter Translation (±0.02)
-                                   [120, 75]
+       ├──────────────────────────────────┐
+       ▼                                  ▼
+ View 1: x_teacher                View 2: x_student
+ Không biến đổi                   3 phép hình học:
+ [120, 75]                        1. Rodrigues Rotation (±30°, quanh
+                                     trục cột sống của cơ thể)
+                                  2. Spatial Flip (lật gương, p=0.5)
+                                  3. Linear Translation (±0.02)
+                                  [120, 75]
 ```
 
 ---
 
-### BƯỚC 1.4 — Luồng Forward S-JEPA với Multiple Targets
+### BƯỚC 1.4 — Skeleton Embedding (Spatial + Temporal PE)
 
-**File:** `src/core/sjepa.py` + `train.py`
+**File:** `src/utils/patch_embed.py` → `SkeletonEmbed`
 
 ```
-                    ┌───────────────────────────────────────────────┐
-INPUT               │              MÔ HÌNH S-JEPA                   │
-                    │                                               │
-x_teacher ──────────► Kỹ thuật Batch Merging: Trộn Số đối tượng    │
-[B,2,120,75]        │ vào trong Batch Size để đánh lừa ViT          │
-                    │ [B*2, 120, 75]                                │
-                    │           │                                   │
-                    │           ▼                                   │
-                    │ Teacher Encoder (ViT-Base)                    │
-                    │           │                                   │
-                    │     [B*2,120,384]                             │
-                    │           │  Lấy ra 4 sub-targets             │
-                    │     TARGET_1..4 (Ground Truth)                │
-                    │           ▲                                   │
-x_student ──────────► (Cũng qua Batch Merging)                      │
-[B,2,120,75]        │ Student Encoder (ViT-Base)                    │
-(view khác)         │           │                                   │
-                    │           ▼    ×4 lần (num_targets=4)         │
-                    │    Predictor ──────► PRED_1..4               │
-                    │   (ViT nhỏ)         So sánh với TARGET_1..4  │
-                    │                     Loss = mean(4 losses)    │
-                    └───────────────────────────────────────────────┘
+Input [B, T, 75]
+   │
+   ▼  Tách joints: [B, T, 75] → [B, T, 25, 3]
+   │
+   ▼  joint_proj: Linear(3 → 256) — embed từng khớp riêng biệt
+   │  [B, T, 25, 256]
+   │
+   ▼  + Spatial PE [1, 1, 25, 256]  ← Learned, mạng biết "KHỚP NÀO"
+   │  (đầu gối, vai, cổ tay... mỗi khớp có embedding đặc trưng)
+   │
+   ▼  Mean Pooling qua 25 khớp → [B, T, 256]  ← 1 token mỗi frame
 ```
 
-**[FIX #4] Multiple Target Blocks:** Thay vì học đoán 1 vùng target, AI học đoán 4 vùng riêng biệt cùng lúc. Điều này tương đương với việc AI làm "4 bài kiểm tra" song song mỗi bước học → học hiệu quả hơn gấp nhiều lần.
+**File:** `src/core/vision_transformer.py` → Temporal PE
+
+```
+   ▼  + Temporal PE (Sincos 1D, Fixed) ← biết "FRAME THỨ MẤY"
+      pos_embed: [1, 120, 256]
+```
 
 ---
 
-### BƯỚC 1.5 — Kiến Trúc Vision Transformer (ViT-Base)
+### BƯỚC 1.5 — Luồng Forward S-JEPA
 
-**File:** `src/core/vision_transformer.py`
+**File:** `src/core/sjepa.py`
 
 ```
-Input  [B, 120, 75]
-   │
-   ▼  Linear Projection (SkeletonEmbed)
-   │  75 → embed_dim = 384   [FIX #5: 256→384]
-   │
-   ▼  + Sincos Positional Embedding 1D
-   │  Mỗi frame biết "mình đứng ở vị trí thời gian nào"
-   │
-   ▼  Apply Motion-Aware Mask → Chỉ giữ CONTEXT frames
-   │
-   ▼  12 × Attention Block   [FIX #5: 8→12 lớp]
-   │  Mỗi block: LayerNorm → Multi-Head Attention (8 heads) → FFN
-   │
-   ▼  LayerNorm cuối
-   │
-Output: [B, N_context, 384]
+                 ┌──────────────────────────────────────────┐
+INPUT            │           MÔ HÌNH S-JEPA                 │
+                 │                                          │
+x_teacher ───────► Batch Merging: [B,2,120,75]→[B*2,120,75]│
+                 │           │                              │
+                 │           ▼                              │
+                 │  Teacher Encoder (L_e=8, C_e=256)        │
+                 │  @no_grad — không cập nhật gradient      │
+                 │           │                              │
+                 │  [B*2,120,256] → Centering (trừ EMA mean)│
+                 │           │                              │
+                 │  Lấy TARGET patches (108 frames cao)     │
+                 │                                          │
+x_student ───────► Student Encoder (L_e=8, C_e=256)         │
+                 │  Chỉ nhận CONTEXT frames (12 frames thấp)│
+                 │           │                              │
+                 │           ▼  × 4 lần (num_targets=4)     │
+                 │      Predictor (L_p=5, C_p=256)          │
+                 │      Mask tokens điền vào chỗ trống      │
+                 │           │                              │
+                 │    Loss = mean(4 cross-entropy losses)   │
+                 └──────────────────────────────────────────┘
 ```
-
-**Tham số chính (configs/pretrain.yaml):**
-| Tham số | Giá trị | Ý nghĩa |
-|---|---|---|
-| `embed_dim` | **384** | Chiều không gian đặc trưng (ViT-Base) |
-| `depth` | **12** | Số lớp Attention |
-| `num_heads` | 8 | Số đầu chú ý song song |
-| `num_targets` | **4** | Số target blocks học cùng lúc |
-| `T` (frames) | 120 | Đúng theo bài báo |
 
 ---
 
-### BƯỚC 1.6 — Lịch Huấn Luyện (Schedulers)
+### BƯỚC 1.6 — Hàm Loss (Centering + Sharpening)
 
-**File:** `src/utils/schedulers.py`
+```
+Teacher output
+    ▼  Centering: c ← 0.9·c + 0.1·mean(R_t)   [β=0.9]
+    ▼  / temp_t=0.06  (Sharpening — phân phối nhọn, quyết đoán)
+    ▼  softmax → p2
+
+Predictor output
+    ▼  / temp_s=0.1
+    ▼  log_softmax → p1
+
+Loss = -(p2 · p1).sum(dim=-1).mean()   [Cross-Entropy]
+```
+
+---
+
+### BƯỚC 1.7 — Lịch Huấn Luyện
 
 ```
 Learning Rate (WarmupCosineSchedule):
-  Epoch 1-2 (Warmup): LR tăng tuyến tính từ ~0 → 5e-4
-  Epoch 3-10 (Decay): LR giảm theo đường cong Cosine → 0
+  Epoch 1-20  (Warmup): LR tăng từ 0 → 0.002
+  Epoch 21-100 (Cosine): LR giảm → 0
 
-[FIX #2] Weight Decay (CosineWDSchedule):
-  Tăng từ 0.05 → 0.4 theo đường cong Cosine
-  (càng về sau càng phạt nặng hơn để chống overfitting)
+Weight Decay: 0.05 (tĩnh)                    ← đúng bài báo
 
-EMA Momentum:
-  Tăng tuyến tính từ 0.996 → 1.0
-  (Teacher càng ổn định hơn khi training gần kết thúc)
+EMA Momentum λ: 0.9999 → 1.0 (tuyến tính)   ← đúng bài báo
+  θ_teacher ← λ·θ_teacher + (1-λ)·θ_student
+
+Gradient Clipping: max_norm = 0.3
 ```
-
----
-
-### BƯỚC 1.7 — Gradient Clipping
-
-**File:** `train.py`
-
-```python
-# [FIX #3] Sau loss.backward(), trước optimizer.step():
-torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=0.3)
-```
-
-**Tại sao cần Gradient Clipping?**  
-Khi tính toán gradient ngược (backprop), đôi khi một số gradient tăng đột biến (nổ gradient). Giới hạn ở mức 0.3 ngăn AI "học quá mạnh" trong 1 bước và mất đi kiến thức cũ.
 
 ---
 
 ## GIAI ĐOẠN 2 — FINE-TUNING (Nhận diện hành động)
 
-**File:** `finetune.py`  
-**Lệnh:** `python main.py --mode finetune`  
-**Config:** `configs/finetune.yaml`
+**File:** `finetune.py` | **Config:** `configs/finetune_ntu{60,120}_x*.yaml`
+
+### Lệnh chạy:
+```bash
+python main.py --mode finetune --config configs/finetune_ntu60_xsub.yaml
+python main.py --mode finetune --config configs/finetune_ntu60_xview.yaml
+python main.py --mode finetune --config configs/finetune_ntu120_xsub.yaml
+python main.py --mode finetune --config configs/finetune_ntu120_xset.yaml
+```
 
 ---
 
-### BƯỚC 2.1 — Phân Chia Dữ Liệu theo Giao Thức Chuẩn Quốc Tế
-
-**File:** `src/datasets/ntu_dataset.py` → `NTUActionDataset`
+### BƯỚC 2.1 — Phân Chia Dữ Liệu
 
 ```
-Toàn bộ 114,000 clips
-        │
-        ├── Trích xuất metadata từ tên file
-        │
-        ├── Áp dụng Protocol:
-        │
-        │   protocol='xsub'  → Subject ID (P###)
-        │   ├── 70 ID cụ thể → TRAIN (~63,000)
-        │   └── ID còn lại   → TEST  (~51,000)
-        │
-        │   protocol='xview' → Camera ID (C###)  [NTU-60]
-        │   ├── C002 & C003  → TRAIN
-        │   └── C001         → TEST
-        │
-        │   protocol='xset'  → Setup ID (S###)  [NTU-120]
-        │   ├── S chẵn (2,4,6,...) → TRAIN
-        │   └── S lẻ  (1,3,5,...) → TEST
-        │
-        └── KHÔNG có clip nào được dùng cho cả train lẫn test!
+Toàn bộ clips
+    │
+    ├── protocol='xsub'  → Subject ID: 53 ID → TRAIN / còn lại → TEST
+    ├── protocol='xview' → Camera: C002,C003 → TRAIN / C001 → TEST
+    └── protocol='xset'  → Setup ID chẵn → TRAIN / lẻ → TEST
+```
+
+---
+
+### BƯỚC 2.1.5 — Temporal Augmentation
+
+**File:** `src/datasets/ntu_dataset.py` → `NTUActionDataset.__getitem__()`
+
+```
+Train split:
+  Random Temporal Crop [0.5, 1.0] → Bilinear resize 120 frames
+  (Augmentation mạnh giúp chống Overfit — giống pretrain)
+
+Test split:
+  Center Crop cố định 0.9 → Bilinear resize 120 frames
+  (Deterministic: luôn lấy 90% giữa clip → kết quả nhất quán)
+
+Lý do cần crop ở finetune:
+  Không crop → model học thuộc frame đầu/cuối cố định → Overfit
+  Crop train → mỗi epoch thấy đoạn clip khác → học bản chất hành động
 ```
 
 ---
@@ -279,83 +288,133 @@ Toàn bộ 114,000 clips
 
 ```
 Input  [B, 2, 120, 75]
-   │
-   ▼  Batch Merging: Ép phẳng thành [B*2, 120, 75]
-   │
-   ▼  Encoder đã Pre-trained (embed_dim=384, depth=12)
-   │  [B*2, 120, 384]
-   │
-   ▼  Global Average Pooling (trung bình theo chiều thời gian)
-   │  [B*2, 384]
-   │
-   ▼  [NEW] Subject-wise Feature Pooling (Max Pooling 2 bodies)
-   │  Gộp đặc điểm của 2 người lại thành 1 (Triệt tiêu thứ tự Order Invariance)
-   │  [B, 384]
-   │
-   ▼  Classification Head (Lớp tuyến tính cuối):
-   │  LayerNorm → Linear(384→512) → GELU → Dropout → Linear(512→120)
-   │
-Output: logits [B, 120]  →  argmax → ID hành động (0-119)
+   ▼  Batch Merging → [B*2, 120, 75]
+   ▼  Encoder đã pre-train (embed_dim=256, depth=8)
+   │  [B*2, 120, 256]
+   ▼  Global Average Pooling → [B*2, 256]
+   ▼  Subject Max Pooling (2 bodies) → [B, 256]
+   ▼  LayerNorm → Linear(256→512) → GELU → Dropout(0.3) → Linear(512→60/120)
+Output: logits [B, num_classes]
 ```
 
 ---
 
-### BƯỚC 2.3 — Chiến Lược Optimizer (2 Learning Rate)
+### BƯỚC 2.3 — Layer-wise LR Decay (đúng bài báo mục 4.3)
 
-```python
-optimizer = AdamW([
-    {'params': encoder.parameters(),    'lr': 1e-5},  # Encoder học chậm
-    {'params': classifier.parameters(), 'lr': 1e-3},  # Head mới học nhanh
-])
+**File:** `finetune.py` → `get_layerwise_param_groups()`
+
+```
+Công thức: lr_i = base_lr × layer_decay^(num_layers - i)
+
+patch_embed / pos_embed (i=0):  lr ≈ 4e-5 × 0.75^8 ≈ 6.7e-7  (chậm nhất)
+Block 0 (i=1):                  lr ≈ 4e-5 × 0.75^7 ≈ 8.9e-7
+Block 1 (i=2):                  lr ≈ 4e-5 × 0.75^6 ≈ 1.2e-6
+...
+Block 7 (i=8):                  lr ≈ 4e-5 × 0.75^0 = 4.0e-5
+Classifier head:                lr = 4.0e-5  (nhanh nhất)
+
+→ Lớp sâu (gần input) học rất chậm = bảo toàn đặc trưng pre-train
+→ Lớp ngoài + head học nhanh = thích nghi với task mới
+```
+
+### BƯỚC 2.4 — LR Scheduler (Warmup + Cosine)
+
+```
+LR
+↑
+4e-5 |         ╭─────────────╮
+     |       ╱               ╲
+     |     ╱                   ╲
+1e-5 |___╱_________________________╲___
+     └─────────────────────────────→ Epoch
+         5ep       ...        60ep
+       (warmup)   (cosine decay)
+
+Warmup 5 epochs: LR từ 0 → 4e-5     (= 3e-4 × 32/256, scaled theo batch)
+Cosine Decay:    LR từ 4e-5 → 1e-5
 ```
 
 ---
 
-## TỔNG KẾT: SO SÁNH CODE VỚI BÀI BÁO
+## TỔNG KẾT: SO SÁNH VỚI BÀI BÁO
 
-| Thành phần | Bài báo S-JEPA | Code hiện tại | Trạng thái |
+| Thành phần | Bài báo S-JEPA | Code | Trạng thái |
 |---|---|---|---|
-| Số frames T | 120 | 120 | ✅ Đúng |
-| **Masking** | **Motion-Aware r=0.9**| **mask_ratio=0.9** | ✅ Đúng Khớp |
-| **Num Targets** | **4 blocks** | **4 blocks** | ✅ Đúng |
-| **Architecture** | **Le=8, Ce=256** | **Le=12, Ce=384** | 🌟 Mạnh hơn (ViT-Base) |
-| **Multi-Subject**| **Batch Merging, Max Pooling** | **Hoạt động trơn tru**| ✅ Đúng Khớp |
-| Giao thức | X-Sub/X-View/X-Set | `protocol=` | ✅ Đúng |
-| EMA | m: 0.996→1.0 | `update_teacher()` | ✅ Đúng |
-| Warmup | Linear Warmup | `WarmupCosineSchedule` | ✅ Đúng |
-| Bone/Motion modal | J + B + M | Chỉ J (Joint) | ⚠️ Chưa có |
+| Frames T | 120 | 120 | ✅ |
+| Masking | Segment-based, l=4, r=0.9 | segment_length=4, mask_ratio=0.9 | ✅ |
+| Segment length | l=4 frames/segment | segment_length=4 | ✅ |
+| Num Targets | 4 groups | num_targets=4 | ✅ |
+| Encoder | L_e=8, C_e=256 | depth=8, embed_dim=256 | ✅ |
+| Predictor | L_p=5, C_p=256 | predictor_depth=5, dim=256 | ✅ |
+| Spatial PE | Learned per-joint | spatial_pe [25, 256] | ✅ |
+| Temporal PE | 1D Sincos | 1D Sincos fixed | ✅ |
+| λ EMA | 0.9999→1.0 | m_base=0.9999, m_final=1.0 | ✅ |
+| β Centering | 0.9 | center_momentum=0.9 | ✅ |
+| τ_s, τ_t | 0.1, 0.06 | temp_s=0.1, temp_t=0.06 | ✅ |
+| WD static | 0.05 | weight_decay=0.05 | ✅ |
+| Warmup pretrain | 20 epochs | warmup_epochs=20 | ✅ |
+| Warmup finetune | 5 epochs | 5 × len(loader) | ✅ |
+| Layer-wise decay | 0.75 | layer_decay=0.75 | ✅ |
+| Temporal crop pretrain | [0.5, 1.0] | uniform(0.5, 1.0) | ✅ |
+| Temporal crop finetune train | [0.5, 1.0] | uniform(0.5, 1.0) | ✅ |
+| Temporal crop finetune test | Center 0.9 | center crop 0.9 (fixed) | ✅ |
+| Multi-Subject | Batch Merging + Max Pool | ✅ | ✅ |
+| Giao thức | X-Sub/X-View/X-Set | protocol= | ✅ |
+| **Epochs** | **1200** | **100** | ⚠️ Giới hạn phần cứng |
+| Modality | J + B + M | Chỉ J | ⚠️ Phạm vi đồ án |
 
 ---
 
-## KẾT QUẢ KỲ VỌNG (Benchmark)
+## KẾT QUẢ KỲ VỌNG
 
-| Dataset | Protocol | SOTA (S-JEPA paper) | Kỳ vọng (đồ án bạn) |
+| Dataset | Protocol | SOTA (S-JEPA) | Kỳ vọng (đồ án) |
 |---|---|---|---|
-| NTU RGB+D 60 | X-Sub | **91.3%** | ~88–91% |
-| NTU RGB+D 60 | X-View | **94.5%** | ~92–94% |
-| NTU RGB+D 120 | X-Sub | **84.6%** | ~82–85% |
-| NTU RGB+D 120 | X-Set | **86.3%** | ~84–86% |
+| NTU RGB+D 60 | X-Sub | 91.3% | ~86–90% |
+| NTU RGB+D 60 | X-View | 94.5% | ~90–93% |
+| NTU RGB+D 120 | X-Sub | 84.6% | ~80–84% |
+| NTU RGB+D 120 | X-Set | 86.3% | ~82–85% |
 
-> **Ghi chú:** Kết quả thấp hơn SOTA một chút vì:  
-> 1. Số Epochs pre-training ít hơn (100 vs 1200 trong cuốn S-JEPA).  
-> 2. Chưa có Bone và Motion modality (chỉ dùng Joint).  
+> Thấp hơn SOTA do: (1) 100 vs 1200 epochs, (2) chỉ dùng Joint modality.
 
 ---
 
-## CẤU HÌNH HIỆN TẠI (configs/pretrain.yaml)
-*(Tối ưu rực rỡ cho Server RTX 3090 24GB)*
+## CẤU TRÚC THƯ MỤC
 
-```yaml
-data:
-  max_frames: 120       # Đúng theo bài báo
-  mask_ratio: 0.9       # Motion-aware masking 90% (Khó nhất)
-
-model:
-  embed_dim: 384        # ViT-Base (vạm vỡ hơn paper)
-  num_targets: 4        # Multiple target blocks
-
-training:
-  epochs: 100           # Người dùng chốt 100 Epochs cho nhanh
-  batch_size: 128       # Cực đại hóa dung lượng 24GB
-  lr: 0.002             # Linear scale x4 với Batch 128
+```
+sjepa-main/
+├── main.py                        # Entry point
+├── train.py                       # Pre-training loop
+├── finetune.py                    # Fine-tuning loop
+├── configs/
+│   ├── pretrain_ntu60_xsub.yaml   # Pre-train NTU-60 X-Sub
+│   ├── pretrain_ntu60_xview.yaml  # Pre-train NTU-60 X-View
+│   ├── pretrain_ntu120_xsub.yaml  # Pre-train NTU-120 X-Sub
+│   ├── pretrain_ntu120_xset.yaml  # Pre-train NTU-120 X-Set
+│   ├── finetune_ntu60_xsub.yaml
+│   ├── finetune_ntu60_xview.yaml
+│   ├── finetune_ntu120_xsub.yaml
+│   └── finetune_ntu120_xset.yaml
+├── src/
+│   ├── core/
+│   │   ├── sjepa.py               # S-JEPA model + sjepa_base()
+│   │   ├── vision_transformer.py  # Encoder (ViT)
+│   │   ├── classifier.py          # Fine-tuning classifier
+│   │   └── predictor.py           # (legacy alias)
+│   ├── components/
+│   │   ├── predictor.py           # Predictor Transformer
+│   │   └── masks/utils.py         # apply_masks()
+│   ├── datasets/
+│   │   ├── ntu_dataset.py         # Dataset + protocol filtering
+│   │   └── transforms.py          # Geometric augmentation
+│   └── utils/
+│       ├── __init__.py
+│       ├── modules.py             # Block, MLP, Attention, DropPath
+│       ├── patch_embed.py         # SkeletonEmbed + Spatial PE
+│       ├── pos_embs.py            # get_1d_sincos_pos_embed
+│       ├── schedulers.py          # WarmupCosineSchedule, CosineWDSchedule
+│       └── tensors.py             # trunc_normal_, repeat_interleave_batch
+├── scripts/
+│   └── preprocess_ntu.py
+└── docs/
+    └── LUONG_HOAT_DONG.md
 ```

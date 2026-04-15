@@ -13,9 +13,12 @@ from src.core.sjepa import sjepa_base
 from src.datasets.ntu_dataset import SJEPA_UnsupervisedDataset
 from src.utils.schedulers import WarmupCosineSchedule, CosineWDSchedule
 
-def main():
+def main(config_path=None):
     # 1. Nạp Configuration từ YAML
-    with open('configs/pretrain.yaml', 'r', encoding='utf-8') as f:
+    if config_path is None:
+        config_path = 'configs/pretrain.yaml'
+    print(f"Đang dùng config: {config_path}")
+    with open(config_path, 'r', encoding='utf-8') as f:
         config = yaml.safe_load(f)
     
     device = torch.device(config['device'] if torch.cuda.is_available() else 'cpu')
@@ -24,9 +27,11 @@ def main():
     
     # 2. Khởi tạo Dataset & DataLoader
     dataset = SJEPA_UnsupervisedDataset(
-        data_path=config['data']['paths'], 
+        data_path=config['data']['paths'],
         max_frames=config['data']['max_frames'],
-        mask_ratio=config['data'].get('mask_ratio', 0.5)  # Motion-aware masking
+        mask_ratio=config['data'].get('mask_ratio', 0.9),
+        protocol=config['data'].get('protocol', None),      # Lọc theo protocol nếu có
+        num_classes=config['data'].get('num_classes', None) # Giới hạn NTU-60 hoặc NTU-120
     )
     # Tối ưu hóa: num_workers=4 (Windows ổn định hơn với 4 thay vì 8)
     dataloader = DataLoader(
@@ -44,9 +49,9 @@ def main():
         skel_input_dim=config['model']['input_dim'],
         temp_s=config['model']['temp_s'],
         temp_t=config['model']['temp_t'],
-        # Đọc kiến trúc từ YAML (không hardcode nữa)
-        embed_dim=config['model'].get('embed_dim', 384),
-        depth=config['model'].get('depth', 12),
+        # Kiến trúc từ YAML (default = đúng bài báo nếu không có config)
+        embed_dim=config['model'].get('embed_dim', 256),   # C_e = 256
+        depth=config['model'].get('depth', 8),             # L_e = 8
         num_heads=config['model'].get('num_heads', 8),
     ).to(device)
     
@@ -92,7 +97,7 @@ def main():
 
     # 5. Vòng lặp Huấn luyện (Main Loop)
     os.makedirs(config['training']['checkpoint_dir'], exist_ok=True)
-    m_base, m_final = 0.996, 1.0 # Teacher Momentum
+    m_base, m_final = 0.9999, 1.0  # Teacher Momentum — đúng bài báo: λ từ 0.9999 → 1.0
     start_epoch = 0
     
     # [MỚI] LOGIC RESUME: Tự động tìm checkpoint gần nhất

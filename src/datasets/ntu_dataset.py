@@ -72,26 +72,61 @@ def temporal_resize(skeleton, target_T):
     return resized.astype(np.float32)
 
 
-def motion_aware_masking(skeleton, mask_ratio=0.9):
+def motion_aware_masking(skeleton, mask_ratio=0.9, segment_length=4):
     """
-    Motion-Aware Masking — Đúng theo bài báo S-JEPA ECCV 2024.
-    Ưu tiên che (mask) các frame có biên độ chuyển động cao nhất,
-    buộc AI phải học dự đoán những khoảnh khắc "khó" và giàu thông tin nhất.
-    Input:  skeleton [T, D]
-    Returns: target_idx (frames bị che), context_idx (frames còn lại)
+    Segment-based Motion-Aware Masking — Đúng bài báo S-JEPA ECCV 2024.
+
+    Chia T frames thành (T // l) segments, mỗi segment gồm l frames LIÊN TIẾP.
+    Chọn top (mask_ratio) segments có motion cao nhất → toàn bộ bị che.
+
+    Tại sao phải segment-based (không phải frame-level)?
+    ─────────────────────────────────────────────────────
+    Frame-level (cũ, sai): Che frame 5, nhưng vẫn thấy frame 4 và 6
+    → Predictor "lười", chỉ lấy trung bình frame 4+6 để đoán frame 5
+    → Temporal Interpolation Leakage → không học được gì thực sự
+
+    Segment-based (mới, đúng): Che frames 5-6-7-8 cùng lúc
+    → Predictor mù hoàn toàn đoạn đó, buộc phải học dynamics thực sự
+    → Đúng cơ chế bài báo: l=4, 30 segments, che 27 segments (=108 frames)
+
+    Args:
+        skeleton:       [T, D]
+        mask_ratio:     0.9 → che 90% segments
+        segment_length: l=4 theo bài báo S-JEPA ECCV 2024
+    Returns:
+        target_idx:  [T*mask_ratio] frame indices bị che
+        context_idx: [T*(1-mask_ratio)] frame indices còn lại
     """
     T = skeleton.shape[0]
-    num_mask = int(T * mask_ratio)
+    l = segment_length
+    num_segments = T // l                           # 120 // 4 = 30 segments
 
-    # Tính motion tại mỗi frame = tổng biến đổi tọa độ so với frame trước
-    diff = np.abs(skeleton[1:] - skeleton[:-1]).sum(axis=-1)  # [T-1]
-    motion = np.concatenate([[0.0], diff])                     # [T]  (frame 0 = 0)
+    # 1. Tính frame-level motion
+    diff   = np.abs(skeleton[1:] - skeleton[:-1]).sum(axis=-1)  # [T-1]
+    motion = np.concatenate([[0.0], diff])                       # [T]
 
-    # Frame có motion cao nhất → bị che trước (để AI phải đoán phần quan trọng)
-    sorted_by_motion = np.argsort(motion)[::-1]
-    target_idx  = np.sort(sorted_by_motion[:num_mask])
-    context_idx = np.sort(sorted_by_motion[num_mask:])
-    return target_idx.astype(np.int64), context_idx.astype(np.int64)
+    # 2. Tính segment-level motion = tổng motion của l frames trong segment
+    seg_motion = np.array([
+        motion[i*l : (i+1)*l].sum()
+        for i in range(num_segments)
+    ])  # [30]
+
+    # 3. Sort segments theo motion giảm dần
+    sorted_segs = np.argsort(seg_motion)[::-1]      # [30]
+
+    # 4. Chọn top segments bị che
+    num_mask_segs = int(num_segments * mask_ratio)  # 30 × 0.9 = 27 segments bị che
+    target_segs   = np.sort(sorted_segs[:num_mask_segs])   # [27]
+    context_segs  = np.sort(sorted_segs[num_mask_segs:])   # [3]
+
+    # 5. Chuyển segment → frame indices (4 frames liên tiếp mỗi segment)
+    target_idx  = np.array([i for seg in target_segs
+                             for i in range(seg*l, (seg+1)*l)], dtype=np.int64)   # [108]
+    context_idx = np.array([i for seg in context_segs
+                             for i in range(seg*l, (seg+1)*l)], dtype=np.int64)   # [12]
+
+    return target_idx, context_idx
+
 
 
 def extract_subject_id(path):
@@ -153,13 +188,65 @@ class SJEPA_UnsupervisedDataset(Dataset):
     - Bilinear resize về T=120 frames
     - Motion-aware masking (mask_ratio=0.9)
     - Geometric augmentation tạo Student view
+
+    Hỗ trợ lọc theo protocol (tránh data leak):
+    - Nếu truyền protocol, chỉ dùng TRAINING SPLIT của protocol đó.
+    - Nếu không truyền (None), dùng toàn bộ (hành vi cũ).
     """
-    def __init__(self, data_path, max_frames=120, mask_ratio=0.9, **kwargs):
+    def __init__(self, data_path, max_frames=120, mask_ratio=0.9,
+                 protocol=None, num_classes=None, **kwargs):
         self.max_frames = max_frames
         self.mask_ratio = mask_ratio
         data_dirs = [data_path] if isinstance(data_path, str) else data_path
-        self.data_paths = _load_files(data_dirs)
-        print(f"[SJEPA_UnsupervisedDataset] Nạp {len(self.data_paths)} file từ {len(data_dirs)} thư mục.")
+        all_paths = _load_files(data_dirs)
+
+        # Lọc theo protocol (training split) nếu được yêu cầu
+        if protocol is not None:
+            all_paths = self._filter_pretrain(all_paths, protocol, num_classes)
+            print(f"[SJEPA_UnsupervisedDataset] Protocol={protocol.upper()}, "
+                  f"num_classes={num_classes} → chỉ dùng TRAIN split.")
+
+        self.data_paths = all_paths
+        print(f"[SJEPA_UnsupervisedDataset] Nạp {len(self.data_paths)} file "
+              f"từ {len(data_dirs)} thư mục.")
+
+    def _filter_pretrain(self, all_paths, protocol, num_classes):
+        """
+        Chỉ giữ lại các file thuộc TRAINING SPLIT của protocol.
+        Logic giống `NTUActionDataset._filter_by_protocol` (split='train').
+        Nếu num_classes=60: loại bỏ các action A061 – A120 (chỉ dùng NTU-60).
+        """
+        filtered = []
+        for path in all_paths:
+            fname = os.path.basename(path)
+
+            # Lọc số lượng action class (phân biệt NTU-60 và NTU-120)
+            if num_classes is not None:
+                action_match = re.search(r'A(\d{3})', fname)
+                if not action_match:
+                    continue
+                action_id = int(action_match.group(1))
+                if action_id > num_classes:
+                    continue
+
+            # Lọc theo protocol
+            if protocol == 'xsub':
+                subject_id = extract_subject_id(path)
+                if subject_id is None or subject_id not in XSUB_TRAIN_SUBJECTS:
+                    continue
+            elif protocol == 'xview':
+                m = re.search(r'C(\d{3})', fname)
+                if not m or int(m.group(1)) not in {2, 3}:
+                    continue
+            elif protocol == 'xset':
+                m = re.search(r'S(\d{3})', fname)
+                if not m or int(m.group(1)) % 2 != 0:
+                    continue
+            else:
+                raise ValueError(f"Protocol '{protocol}' không hợp lệ. Chọn: xsub | xview | xset")
+
+            filtered.append(path)
+        return filtered
 
     def set_epoch(self, epoch):
         pass  # Motion-aware masking không cần thay đổi theo epoch
@@ -284,12 +371,31 @@ class NTUActionDataset(Dataset):
         if skeleton is None:
             skeleton = np.zeros((self.max_frames, 150), dtype=np.float32)
 
-        # Bilinear resize [T, 150]
+        T_raw = skeleton.shape[0]
+
+        # -----------------------------------------------------------------
+        # TEMPORAL CROP - ĐÚNG CHUẨN BÀI BÁO S-JEPA ECCV 2024
+        # -----------------------------------------------------------------
+        if self.split == 'train':
+            # TRAIN: Random crop [0.5, 1.0] (Data Augmentation mạnh để chống Overfit)
+            crop_ratio = np.random.uniform(0.5, 1.0)
+            crop_len = max(int(T_raw * crop_ratio), 10)
+            start = np.random.randint(0, max(1, T_raw - crop_len + 1))
+        else:
+            # TEST: Center crop 0.9 cố định (Đảm bảo đánh giá Deterministic)
+            crop_ratio = 0.9
+            crop_len = max(int(T_raw * crop_ratio), 10)
+            start = (T_raw - crop_len) // 2 
+            
+        skeleton = skeleton[start : start + crop_len]
+        # -----------------------------------------------------------------
+
+        # Bilinear resize [T_crop, 150] → [max_frames, 150]
         skeleton = temporal_resize(skeleton, self.max_frames)
-        
-        # Reshape thành Multiple Subjects [120, 150] -> [120, 2, 75] -> [2, 120, 75]
+
+        # Reshape thành Multiple Subjects: [120, 150] → [120, 2, 75] → [2, 120, 75]
         skeleton = skeleton.reshape(self.max_frames, 2, 75)
         skeleton = np.transpose(skeleton, (1, 0, 2))
-        
+
         label = self._extract_label(self.file_paths[idx])
         return torch.FloatTensor(skeleton), torch.tensor(label, dtype=torch.long)

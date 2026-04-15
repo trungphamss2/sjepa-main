@@ -14,11 +14,11 @@ class VisionTransformer(nn.Module):
     """Skeleton-JEPA Vision Transformer (Pure Skeleton Version)"""
     def __init__(
         self,
-        num_frames=120,       # Đúng theo bài báo S-JEPA (không phải 500)
+        num_frames=120,       # Đúng theo bài báo S-JEPA
         skel_input_dim=75,
-        embed_dim=384,        # ViT-Base mặc định
-        depth=12,
-        num_heads=8,          # 384 / 8 = 48 dim/head
+        embed_dim=256,        # C_e = 256 — đúng bài báo
+        depth=8,              # L_e = 8  — đúng bài báo
+        num_heads=8,          # 256 / 8 = 32 dim/head
         mlp_ratio=4.0,
         qkv_bias=True,
         drop_rate=0.0,

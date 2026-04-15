@@ -35,10 +35,10 @@ def convert_one_file(file_path):
 def main():
     print("--- NTU SKELETON PRE-PROCESSOR PRO ---")
     DATA_PATHS = [
-        r"D:\vjepa2-main\DATA\nturgb+d_skeletons",
-        r"D:\vjepa2-main\DATA\nturgb+d120_skeletons"
+        "./DATA/nturgb+d_skeletons",
+        "./DATA/nturgb+d120_skeletons"
     ]
-    BLACKLIST_FILE = r"D:\vjepa2-main\DATA\missing_skeletons.txt"
+    BLACKLIST_FILE = "./DATA/missing_skeletons.txt"
     
     blacklist = set()
     if os.path.exists(BLACKLIST_FILE):

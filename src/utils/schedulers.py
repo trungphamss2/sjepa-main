@@ -6,37 +6,6 @@
 import math
 
 
-class WSDSchedule(object):
-
-    def __init__(self, optimizer, warmup_steps, anneal_steps, T_max, start_lr, ref_lr, final_lr=0.0):
-        self.optimizer = optimizer
-        self.start_lr = start_lr
-        self.ref_lr = ref_lr
-        self.final_lr = final_lr
-        self.anneal_steps = anneal_steps
-        self.warmup_steps = warmup_steps
-        self.T_max = T_max - warmup_steps - anneal_steps
-        self._step = 0.0
-
-    def step(self):
-        self._step += 1
-        if self._step < self.warmup_steps:
-            progress = float(self._step) / float(max(1, self.warmup_steps))
-            new_lr = self.start_lr + progress * (self.ref_lr - self.start_lr)
-        elif self._step < self.T_max + self.warmup_steps:
-            new_lr = self.ref_lr
-        else:
-            _step = self._step - (self.T_max + self.warmup_steps)
-            progress = float(_step) / float(max(1, self.anneal_steps))
-            new_lr = self.ref_lr + progress * (self.final_lr - self.ref_lr)
-
-        for group in self.optimizer.param_groups:
-            group["lr"] = new_lr
-            if "lr_scale" in group:
-                group["lr"] *= group["lr_scale"]
-
-        return new_lr
-
 
 class WarmupCosineSchedule(object):
 
@@ -101,20 +70,3 @@ class CosineWDSchedule(object):
         return new_wd
 
 
-class LinearDecaySchedule(object):
-
-    def __init__(self, optimizer, ref_lr, T_max, last_epoch=-1, final_lr=0.0):
-        self.optimizer = optimizer
-        self.ref_lr = ref_lr
-        self.final_lr = final_lr
-        self.T_max = T_max
-        self._step = 0.0
-
-    def step(self):
-        self._step += 1
-        progress = float(self._step) / float(max(1, self.T_max))
-        new_lr = self.ref_lr + progress * (self.final_lr - self.ref_lr)
-        for group in self.optimizer.param_groups:
-            group["lr"] = new_lr
-
-        return new_lr

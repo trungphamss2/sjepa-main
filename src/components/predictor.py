@@ -13,7 +13,7 @@ class VisionTransformerPredictor(nn.Module):
     """Skeleton-JEPA Predictor Transformer (Pure Skeleton Version)"""
     def __init__(
         self,
-        num_frames=500,
+        num_frames=120,
         embed_dim=768,
         predictor_embed_dim=384,
         out_embed_dim=None,

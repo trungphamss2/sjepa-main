@@ -50,11 +50,11 @@ class SJEPA(nn.Module):
         # 3. Predictor 
         self.predictor = VisionTransformerPredictor(
             num_frames=num_frames,
-            embed_dim=embed_dim,           # Input từ encoder: 384
-            predictor_embed_dim=predictor_embed_dim,  # Bên trong predictor: 192
-            out_embed_dim=embed_dim,       # Output phải bằng encoder để tính Loss: 384
+            embed_dim=embed_dim,              # Input từ encoder: C_e = 256
+            predictor_embed_dim=predictor_embed_dim,  # Bên trong predictor: C_p = 256
+            out_embed_dim=embed_dim,          # Output = C_e = 256 để tính Loss
             depth=predictor_depth,
-            num_heads=max(1, predictor_embed_dim // 32),  # 192//32=6 heads
+            num_heads=max(1, predictor_embed_dim // 32),  # 256//32 = 8 heads
             use_mask_tokens=True,
             **kwargs
         )
@@ -108,15 +108,17 @@ class SJEPA(nn.Module):
 
 def sjepa_base(**kwargs):
     """
-    S-JEPA Base — Đúng theo bài báo ECCV 2024 (Table 6 - ViT-B config)
+    S-JEPA Base — Đúng theo bài báo ECCV 2024:
+    - Encoder:   L_e=8  lớp, C_e=256 chiều, 8 heads
+    - Predictor: L_p=5  lớp, C_p=256 chiều (bằng encoder)
     Nhận tham số từ caller (train.py/config) nếu có, dùng default nếu không.
     """
-    embed_dim        = kwargs.pop('embed_dim', 384)
-    depth            = kwargs.pop('depth', 12)
-    num_heads        = kwargs.pop('num_heads', 8)
-    predictor_depth  = kwargs.pop('predictor_depth', 6)
-    # predictor_embed_dim = nửa encoder (192 khi embed_dim=384)
-    predictor_embed_dim = kwargs.pop('predictor_embed_dim', embed_dim // 2)
+    embed_dim        = kwargs.pop('embed_dim', 256)      # C_e = 256
+    depth            = kwargs.pop('depth', 8)            # L_e = 8
+    num_heads        = kwargs.pop('num_heads', 8)        # 8 heads
+    predictor_depth  = kwargs.pop('predictor_depth', 5)  # L_p = 5
+    # predictor_embed_dim = C_p = 256 (bằng encoder, đúng bài báo)
+    predictor_embed_dim = kwargs.pop('predictor_embed_dim', embed_dim)
 
     return SJEPA(
         embed_dim=embed_dim,

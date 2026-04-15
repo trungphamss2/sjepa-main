@@ -1,27 +1,31 @@
-# S-JEPA Finetuning Configuration
+# S-JEPA Finetuning Configuration — DEFAULT (template)
+# Dùng file này làm tham chiếu. Để chạy thực tế, dùng các file:
+#   finetune_ntu60_xsub.yaml / finetune_ntu60_xview.yaml
+#   finetune_ntu120_xsub.yaml / finetune_ntu120_xset.yaml
 task: "NTU-120 Action Classification"
 device: "cuda"
 
 data:
   paths:
-    - "D:/vjepa2-main/DATA/nturgb+d_skeletons"
-    - "D:/vjepa2-main/DATA/nturgb+d120_skeletons"
-  max_frames: 120      # Đúng theo bài báo S-JEPA ECCV 2024
-  protocol: "xsub"     # Cross-Subject evaluation protocol
+    - "./DATA/nturgb+d_skeletons"
+    - "./DATA/nturgb+d120_skeletons"
+  max_frames: 120
+  protocol: "xsub"
 
 model:
   num_classes: 120
-  embed_dim: 384 # Giữ nguyên ViT-Base
-  pretrained_path: "checkpoints/sjepa_pro_ep100.pth"  # [Sửa lỗi] Tên file do code Pretrain nhả ra là sjepa_pro_ep100.pth
+  embed_dim: 256
+  pretrained_path: "checkpoints/pretrain_ntu120_xsub/sjepa_pro_ep300.pth"
 
 training:
-  epochs: 60            # Đủ để head học tới đỉnh
-  batch_size: 64        # (RTX 3090 dồn được 64 dễ dàng)
-  lr_encoder: 0.00004   # Scale x4 với Batch Size
-  lr_classifier: 0.004  # Scale x4 với Batch Size
-  weight_decay: 0.01
+  epochs: 100
+  batch_size: 32
+  lr: 4.0e-5             # 3e-4 (paper) × 32/256 = 3.75e-5 ≈ 4e-5
+  layer_decay: 0.75      # Layer-wise LR decay — đúng bài báo
+  weight_decay: 0.05
   save_every: 10
+  early_stopping_patience: 10
 
 wandb:
   project: "ntu-classifier"
-  name: "vjepa_pro_finetune"
+  name: "finetune_NTU120_XSub"

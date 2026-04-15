@@ -12,7 +12,13 @@ def main():
         type=str, 
         required=True, 
         choices=["pretrain", "finetune", "preprocess"],
-        help="Chọn chế độ: pretrain (huấn luyện nền tảng), finetune (nhận diện hành động), preprocess (tiền xử lý .skeleton -> .npy)"
+        help="Chọn chế độ: pretrain | finetune | preprocess"
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Đường dẫn file config YAML. Ví dụ: configs/pretrain_ntu60_xsub.yaml hoặc configs/finetune_ntu60_xsub.yaml"
     )
     
     args = parser.parse_args()
@@ -20,15 +26,15 @@ def main():
     if args.mode == "pretrain":
         print(">>> KHỞI CHẠY GIAI ĐOẠN PRE-TRAINING (FOUNDATION MODEL)...")
         from train import main as pretrain_main
-        pretrain_main()
+        pretrain_main(config_path=args.config)
         
     elif args.mode == "finetune":
         print(">>> KHỞI CHẠY GIAI ĐOẠN FINE-TUNING (ACTION RECOGNITION)...")
         from finetune import main_finetune
-        main_finetune()
+        main_finetune(config_path=args.config)
         
     elif args.mode == "preprocess":
-        print(">>> KHỞI CHẠY GIAI ĐOẠN TIỀN XỬ LÝ DỮ LIÊU (SKELETON -> NPY)...")
+        print(">>> KHỞI CHẠY GIAI ĐOẠN TIỀN XỬ LÝ DỮ LIỆU (SKELETON -> NPY)...")
         from scripts.preprocess_ntu import main as preprocess_main
         preprocess_main()
 

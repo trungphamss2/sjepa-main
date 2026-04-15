@@ -1,38 +1,42 @@
-# S-JEPA Pre-training Configuration — PRODUCTION RUN
-task: "DINO Cross-Entropy Pre-training"
+# S-JEPA Pre-training Configuration — DEFAULT (template)
+# Dùng file này làm tham chiếu. Để chạy thực tế, dùng các file:
+#   pretrain_ntu60_xsub.yaml / pretrain_ntu60_xview.yaml
+#   pretrain_ntu120_xsub.yaml / pretrain_ntu120_xset.yaml
+task: "S-JEPA Pre-training — NTU-60 XSub"
 device: "cuda"
 
 data:
   paths:
-    - "D:/vjepa2-main/DATA/nturgb+d_skeletons"
-    - "D:/vjepa2-main/DATA/nturgb+d120_skeletons"
-  max_frames: 120       # Đúng theo bài báo S-JEPA ECCV 2024
-  mask_ratio: 0.9       # Motion-aware masking ratio (rho=0.9 theo chuẩn báo)
+    - "./DATA/nturgb+d_skeletons"
+  max_frames: 120
+  mask_ratio: 0.9       # Segment-based masking, l=4, r=0.9
+  protocol: "xsub"
+  num_classes: 60
 
 model:
   name: "sjepa_base"
   input_dim: 75
-  embed_dim: 384        # ViT-Base (theo bài báo ECCV 2024)
-  depth: 12             # Số lớp Attention
-  num_heads: 8          # Số đầu chú ý (384 / 8 = 48 dim/head)
-  num_targets: 4        # Số target blocks (theo bài báo)
+  embed_dim: 256         # C_e = 256 — đúng bài báo
+  depth: 8               # L_e = 8  — đúng bài báo
+  num_heads: 8
+  num_targets: 4
   temp_s: 0.1
   temp_t: 0.06
 
 training:
-  epochs: 100           # Train 100 Epochs
-  batch_size: 128       # RTX 3090 (24GB) dư sức gồng mốc này
-  lr: 0.002             # Linear scale: Batch x4 -> LR x4 (Gốc 0.0005)
+  epochs: 300            # 300 epochs (25% của bài báo)
+  batch_size: 128
+  lr: 0.002
   weight_decay: 0.05
-  weight_decay_final: 0.4  # WD Cosine schedule 0.05 → 0.4
-  grad_clip: 0.3            # Gradient clipping
-  warmup_epochs: 10         # 10% của tổng 100 epochs
-  save_every: 20            # Tránh ghi ổ đĩa quá nhiều
-  checkpoint_dir: "checkpoints"
+  weight_decay_final: 0.05
+  grad_clip: 0.3
+  warmup_epochs: 20
+  save_every: 20
+  checkpoint_dir: "checkpoints/pretrain_ntu60_xsub"
 
 wandb:
-  project: "gait-sjepa"
-  name: "sjepa_base_100ep"  # Tên run chính thức
+  project: "sjepa-pretrain"
+  name: "pretrain_NTU60_XSub"
 
 training_options:
   resume: true

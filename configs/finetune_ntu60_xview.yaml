@@ -1,0 +1,27 @@
+# S-JEPA Finetune — NTU-60 | X-View Protocol
+task: "NTU-60 Action Classification - Cross View"
+device: "cuda"
+
+data:
+  paths:
+    - "./DATA/nturgb+d_skeletons"   # CHỈ NTU-60
+  max_frames: 120
+  protocol: "xview"
+
+model:
+  num_classes: 60                                    # NTU-60 có 60 hành động
+  embed_dim: 256
+  pretrained_path: "checkpoints/pretrain_ntu60_xview/sjepa_pro_ep300.pth"
+
+training:
+  epochs: 100
+  batch_size: 32
+  lr: 4.0e-5             # 3e-4 (paper, batch=256) × 32/256 = 3.75e-5 ≈ 4e-5
+  layer_decay: 0.75      # Đúng bài báo: lr_i = base_lr × 0.75^(8-i)
+  weight_decay: 0.05
+  save_every: 10
+  early_stopping_patience: 10  # Dừng sớm nếu Val Acc không tăng sau 10 Epoch
+
+wandb:
+  project: "ntu-classifier"
+  name: "finetune_NTU60_XView"
