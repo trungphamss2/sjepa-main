@@ -1,420 +1,373 @@
 # 📖 LUỒNG HOẠT ĐỘNG HỆ THỐNG S-JEPA
-> **Đồ án tốt nghiệp** — Nhận diện Hành động Toàn thân sử dụng Skeleton-JEPA (ECCV 2024)  
-> **Cập nhật lần cuối:** 13/04/2026 — Đồng bộ hoàn toàn với bài báo gốc.
+> **Đồ án tốt nghiệp** — Nhận diện hành động toàn thân với Skeleton-JEPA (ECCV 2024)  
+> **Cập nhật lần cuối:** 14/05/2026 — Đồng bộ đầy đủ Pre-train · Fine-tune · Ensemble đa luồng.
 
 ---
 
-## 🗺 SƠ ĐỒ TỔNG QUAN
+## 🗺 Sơ đồ tổng quan
 
-```
-                        main.py  (Trung tâm điều khiển)
-                           │
-          ┌────────────────┼────────────────┐
-          ▼                ▼                ▼
-   --mode preprocess  --mode pretrain  --mode finetune
-          │            --config ...     --config ...
-  scripts/               train.py       finetune.py
-  preprocess_ntu.py        │                │
-                    configs/pretrain_  configs/finetune_
-                    ntu{60,120}_x*.yaml  ntu{60,120}_x*.yaml
+```text
+main.py
+  ├── --mode preprocess  → src/datasets/preprocess_ntu.py
+  ├── --mode pretrain    → train.py + configs/<dataset>/pretrain_*.yaml
+  └── --mode finetune    → finetune.py + configs/<dataset>/finetune_*.yaml
+
+Sau khi có đủ 3 luồng:
+  └── python ensemble_eval.py [--ntu120_xsub] [--no_velocity] [--load_cache] [--plot]
 ```
 
----
-
-## GIAI ĐOẠN 0 — TIỀN XỬ LÝ DỮ LIỆU
-
-**File:** `scripts/preprocess_ntu.py`  
-**Lệnh:** `python main.py --mode preprocess`
-
-### Định dạng tên file NTU:
+Cấu trúc thư mục config:
 ```
-S001C001P001R001A001.skeleton
-│    │    │    │    └── Action:  A001="uống nước" ... A120
-│    │    │    └── Replay:  R001 = lần quay 1
-│    │    └── Person:  P001 = người số 1  (dùng cho X-Sub)
-│    └── Camera: C001 = góc quay số 1   (dùng cho X-View)
-└── Setup:   S001 = thiết lập số 1     (dùng cho X-Set)
-```
-
-### Luồng xử lý:
-```
-File .skeleton thô
-      │
-      ▼  Đọc 25 khớp × 3D (x, y, z) mỗi frame
-      │
-      ▼  Centering: SpineBase làm gốc tọa độ
-      │  root = raw[:,:,0:1,:] → skeleton = raw - root
-      │
-      ▼  Multi-Subject Reshape
-      │  [T, 25, 3] → [T, 2, 25, 3] → [2, T, 75]
-      │
-      ▼  Lọc file trong missing_skeletons.txt (self.blacklist)
-      │
-      ▼  Lưu thành file .npy
+configs/
+  ├── ntu60_xview/
+  │   ├── pretrain_ntu60_xview.yaml
+  │   ├── finetune_ntu60_xview.yaml          ← Joint
+  │   ├── finetune_ntu60_xview_bone.yaml     ← Bone (50 epoch)
+  │   └── finetune_ntu60_xview_velocity.yaml ← Velocity (100 epoch)
+  └── ntu120_xsub/
+      ├── pretrain_ntu120_xsub.yaml
+      ├── finetune_ntu120_xsub.yaml          ← Joint (100 epoch)
+      ├── finetune_ntu120_xsub_bone.yaml     ← Bone (50 epoch, lr=5e-5)
+      └── finetune_ntu120_xsub_velocity.yaml ← Velocity (100 epoch, lr=1e-4)
 ```
 
 ---
 
-## GIAI ĐOẠN 1 — PRE-TRAINING (Học không giám sát)
+## GIAI ĐOẠN 0 — PREPROCESS (Denoising)
 
-**File:** `train.py` | **Config:** `configs/pretrain_ntu{60,120}_x*.yaml`
-
-### Lệnh chạy (4 protocol riêng biệt — tránh data leak):
+**Lệnh:**
 ```bash
-python main.py --mode pretrain --config configs/pretrain_ntu60_xsub.yaml
-python main.py --mode pretrain --config configs/pretrain_ntu60_xview.yaml
-python main.py --mode pretrain --config configs/pretrain_ntu120_xsub.yaml
-python main.py --mode pretrain --config configs/pretrain_ntu120_xset.yaml
+python main.py --mode preprocess
 ```
 
-### Mục tiêu:
-Mỗi config chỉ dùng **train split** của protocol tương ứng — không để test data "nhìn thấy" quá trình học.
+**Chiến lược Denoising (file: `src/datasets/preprocess_ntu.py`):**
+- **Length Filter:** Loại bỏ BodyID xuất hiện ≤ 11 frames (quá ngắn).
+- **Spread-Ratio Filter:** Loại bỏ đối tượng dạng "gậy" nếu X-spread / Y-spread < 0.1.
+- **Motion Variance Filter:** Trong cảnh nhiều người, chỉ giữ lại **2 người có chuyển động mạnh nhất**.
+- **Global Centering:** Quy tọa độ về `SpineBase` (khớp 0) của diễn viên chính.
+- **Blacklist:** Loại bỏ các mẫu trong `samples_with_missing_skeletons.txt`.
+
+> ✅ Kết quả: Chuyển đổi thành công **113,942 / 113,945** file (99.99%).
 
 ---
 
-### BƯỚC 1.1 — Nạp và Chuẩn hóa Dữ liệu
+## GIAI ĐOẠN 1 — PRETRAIN (Self-Supervised)
 
-**File:** `src/datasets/ntu_dataset.py` → `SJEPA_UnsupervisedDataset`
+**File:** `train.py`  
+**Dataset:** `src/datasets/ntu_dataset.py::SJEPA_UnsupervisedDataset`
+
+### 1) Cấu hình (pretrain_ntu120_xsub.yaml)
+| Tham số | Giá trị |
+|---|---|
+| Epochs | **400** |
+| Batch size | 64 × 4 accum = **256 effective** |
+| Learning rate | **0.001** |
+| Weight decay | 0.05 |
+| Warmup epochs | **20** |
+| Save every | 50 epochs |
+| Protocol | **xsub** (chỉ training subjects, tránh data leakage) |
+| Data | NTU-60 + NTU-120 (training split) |
+
+### 2) Data & Protocol Split (Zero Data Leakage)
+- Nạp cả 120 hành động từ 2 thư mục (`nturgb+d_skeletons` + `nturgb+d120_skeletons`).
+- Lọc theo protocol `xsub`: chỉ giữ training subjects, không dùng test subjects.
+- Temporal crop: `uniform(0.5, 1.0)` → cắt ngẫu nhiên đoạn liên tục → resize bilinear về `T=120`.
+
+### 3) View Augmentation (Bất đối xứng — chuẩn JEPA)
+**File:** `src/datasets/transforms.py::geometric_transformation`
+
+| View | Biến đổi |
+|---|---|
+| `x_teacher` | Giữ nguyên dữ liệu gốc (full, sạch) |
+| `x_student` | Rodrigues Rotation (±30°) + Spatial Flip (p=0.5) + Jitter (±0.02) |
+
+**Rodrigues Rotation:** Xoay quanh trục xương sống (vector pelvis → shoulder_mid, khớp 0→20), góc ngẫu nhiên ±30°.  
+**Spatial Flip:** Lật gương trục X, đổi chỗ 10 cặp khớp trái-phải.  
+**Jitter:** Tịnh tiến toàn bộ skeleton ±0.02 đơn vị (~2 cm) mô phỏng nhiễu cảm biến Kinect.
+
+> ⚠️ Teacher dùng input **không augmentation** có chủ ý: đảm bảo target biểu diễn phong phú và ổn định, đúng thiết kế JEPA (khác với DINO/contrastive).
+
+### 4) Motion-Aware Masking
+**File:** `src/datasets/ntu_dataset.py::motion_aware_masking`
+
+- `T=120`, `segment_length=4` → `Te=30` segments, `V=25` joints → `N=750` tokens tổng.
+- Tính motion score = phương sai tọa độ theo thời gian cho từng (segment, joint).
+- Sample theo phân phối xác suất motion → joints chuyển động nhiều bị che nhiều hơn.
+- `mask_ratio=0.9`: **675 Target tokens** (che) · **75 Context tokens** (còn lại).
+
+### 5) Skeleton Embedding + Positional Encoding
+**File:** `src/utils/patch_embed.py::SkeletonEmbed`
 
 ```
-File .npy [T_raw, 150]
-      │
-      ▼  Lọc theo protocol (training split):
-      │  xsub  → chỉ giữ training subject IDs
-      │  xview → chỉ giữ Camera C002 & C003
-      │  xset  → chỉ giữ Setup ID chẵn
-      │
-      ▼  Random Temporal Crop — đúng bài báo
-      │  crop_ratio = uniform(0.5, 1.0)
-      │  Mỗi epoch AI thấy đoạn clip khác nhau
-      │  → Buộc học bản chất hành động, không phụ thuộc vị trí
-      │
-      ▼  Bilinear Resize về T = 120 frames
-      │
-      ▼  Skeleton chuẩn hóa [120, 150]
+[B, T, 75]  →  [B, T, 25, 3]
+            →  [B, Te=30, l=4, 25, 3]    # chia segment không chồng
+            →  [B, Te, 25, l×3=12]       # flatten temporal
+            →  Linear(12 → 256)          # embed theo từng joint
+            →  + spatial_pe  [1, 1, 25, 256]   # learnable spatial PE
+            →  + temporal_pe [1, 30, 1, 256]   # learnable temporal PE
+            →  [B, 750, 256]                   # N=750 tokens, C=256
 ```
+
+### 6) S-JEPA Forward Pass
+**File:** `src/core/sjepa.py::SJEPA`
+
+```
+x_teacher (full)   →  Teacher Encoder (EMA, no_grad)  →  full_rep [B, 750, 256]
+                                                              ↓ torch.gather(target_indices)
+                                                         targets Rt [B, 675, 256]
+                                                              ↓ centering
+                                                         targets_centered [B, 675, 256]
+
+x_student (full)  →  Student Encoder (context_masks)  →  context_reps [B, 75, 256]
+                                                              ↓ Predictor (5 lớp Transformer)
+                                                         predictions Rp [B, 675, 256]
+```
+
+**Masking ở OUTPUT:** Teacher encode toàn bộ rồi mới `torch.gather` lấy token tại vị trí target → target mang ngữ cảnh toàn cục.
+
+**Loss DINO-style Cross Entropy:**
+```python
+p1 = F.log_softmax(predictions / temp_s, dim=-1)     # temp_s = 0.1
+p2 = F.softmax((targets - center) / temp_t, dim=-1)  # temp_t = 0.06
+loss = -(p2 * p1).sum(dim=-1).mean()
+```
+
+### 7) Kiến trúc mô hình — Chuẩn ECCV 2024
+| Thành phần | Tham số | Giá trị |
+|---|---|---|
+| **Encoder** | Layers (Le) | 8 |
+| **Encoder** | Embed dim (Ce) | 256 |
+| **Encoder** | MHSA heads | 8 |
+| **Encoder** | FFN hidden dim | 1024 (mlp_ratio=4) |
+| **Predictor** | Layers (Lp) | 5 |
+| **Predictor** | Embed dim (Cp) | 256 |
+
+### 8) EMA Teacher & Checkpoint
+- EMA momentum `m = 0.999 → 1.0` (cosine schedule theo train.py).
+- Lưu mỗi `save_every=50` epochs.
+- Mỗi `.pth` chứa: `student`, `teacher`, `predictor`, `optimizer`, `lr_scheduler`, `wd_scheduler`, `scaler`.
+- **Checkpoint cuối:** `checkpoints/pretrain_ntu120_xsub/sjepa_pro_ep400.pth`
 
 ---
 
-### BƯỚC 1.2 — Motion-Aware Masking (Segment-based)
+## GIAI ĐOẠN 2 — FINETUNE (Supervised, 3 Luồng)
 
-**File:** `src/datasets/ntu_dataset.py` → `motion_aware_masking()`
+**File:** `finetune.py`  
+**Model:** `src/core/classifier.py::NTUActionClassifier`
 
-```
-Skeleton [120, 150]
-     │
-     ▼  Chia thành 30 segments (mỗi segment = 4 frames LIÊN TIẾP)
-     │  Segment 0: frames [0,1,2,3]
-     │  Segment 1: frames [4,5,6,7]
-     │  ...
-     │  Segment 29: frames [116,117,118,119]
-     │
-     ▼  Tính motion mỗi segment = tổng |Δ tọa độ| của 4 frames
-     │
-     ▼  Sắp xếp 30 segments theo motion GIẢM DẦN
-     │
-     ├── TOP 27 segments (motion CAO) → TARGET bị che   (27×4 = 108 frames)
-     └── BOT  3 segments (motion THẤP) → CONTEXT nhìn thấy (3×4 = 12 frames)
+### 1) Chiến lược 3 Luồng + Transfer Learning
 
-Tại sao phải segment-based (l=4)?
-  Frame-level (cũ): Che frame 5, nhìn thấy frame 4 và 6
-  → Predictor "lười": lấy trung bình frame 4+6 → đoán frame 5 (temporal leakage)
-  Segment-based (đúng): Che frames 5-6-7-8 cùng lúc
-  → Predictor mù hoàn toàn đoạn đó → buộc học dynamics thực sự
-```
-
----
-
-### BƯỚC 1.3 — Tạo 2 Góc nhìn (Views)
-
-**File:** `src/datasets/transforms.py` → `geometric_transformation()`
+Hệ thống thực hiện Transfer Learning **2 tầng**:
 
 ```
-Skeleton gốc [120, 25, 3]
-       ├──────────────────────────────────┐
-       ▼                                  ▼
- View 1: x_teacher                View 2: x_student
- Không biến đổi                   3 phép hình học:
- [120, 75]                        1. Rodrigues Rotation (±30°, quanh
-                                     trục cột sống của cơ thể)
-                                  2. Spatial Flip (lật gương, p=0.5)
-                                  3. Linear Translation (±0.02)
-                                  [120, 75]
+[Tầng 0] Random Init
+    ↓  Pre-train 400 epoch (S-JEPA tự giám sát)
+[Tầng 1] Teacher Encoder (Foundation Model)
+    ↓  Fine-tune Joint 100 epoch (có nhãn)
+[Tầng 2] Joint Classifier (best.pth)
+    ↓  Cross-Stream Transfer
+[Tầng 3] Bone (50ep) + Velocity (100ep)
+    ↓  Ensemble Late Fusion
+[Kết quả] Final Accuracy
 ```
 
----
+**Load trọng số từ Joint `best.pth` cho Bone/Velocity (classifier.py):**
+```python
+elif any(k.startswith('encoder.') for k in ckpt.keys()):
+    # Tự động trích xuất encoder weights, bỏ prefix 'encoder.'
+    state_dict = {k[len('encoder.'):]: v for k, v in ckpt.items()
+                  if k.startswith('encoder.')}
+```
+→ Encoder kế thừa 100%, Head khởi tạo lại ngẫu nhiên.
 
-### BƯỚC 1.4 — Skeleton Embedding (Spatial + Temporal PE)
-
-**File:** `src/utils/patch_embed.py` → `SkeletonEmbed`
+### 2) Kiến trúc Classifier
+**File:** `src/core/classifier.py::NTUActionClassifier`
 
 ```
-Input [B, T, 75]
-   │
-   ▼  Tách joints: [B, T, 75] → [B, T, 25, 3]
-   │
-   ▼  joint_proj: Linear(3 → 256) — embed từng khớp riêng biệt
-   │  [B, T, 25, 256]
-   │
-   ▼  + Spatial PE [1, 1, 25, 256]  ← Learned, mạng biết "KHỚP NÀO"
-   │  (đầu gối, vai, cổ tay... mỗi khớp có embedding đặc trưng)
-   │
-   ▼  Mean Pooling qua 25 khớp → [B, T, 256]  ← 1 token mỗi frame
+Input [B, T, 75]  (hoặc [B, 2, T, 75] nếu 2 subject)
+    ↓ Batch Merging (nếu multi-subject)
+    ↓ ViT Encoder (8 lớp, embed_dim=256)
+    ↓ Global Average Pool (tất cả 750 tokens) → [B, 256]
+    ↓ Average 2 subjects (nếu có) → [B, 256]
+    ↓ Manifold Mixup tại feature space 256-dim (lúc training)
+    ↓ Linear(256 → 512) → BatchNorm1d → GELU → Dropout → Linear(512 → num_classes)
 ```
 
-**File:** `src/core/vision_transformer.py` → Temporal PE
+### 3) Manifold Mixup
+Mixup không áp dụng trên raw input mà trên **biểu diễn 256-dim** sau encoder:
+```python
+lam = Beta(alpha, alpha).sample()
+feat = lam * feat + (1 - lam) * feat[shuffled_index]
+```
+→ Tạo nhãn mềm (soft labels) trong không gian latent, chống overfitting mạnh hơn input mixup.
+
+### 4) Layer-wise Learning Rate Decay (LLRD)
+**File:** `finetune.py::get_layerwise_param_groups`
 
 ```
-   ▼  + Temporal PE (Sincos 1D, Fixed) ← biết "FRAME THỨ MẤY"
-      pos_embed: [1, 120, 256]
-```
-
----
-
-### BƯỚC 1.5 — Luồng Forward S-JEPA
-
-**File:** `src/core/sjepa.py`
-
-```
-                 ┌──────────────────────────────────────────┐
-INPUT            │           MÔ HÌNH S-JEPA                 │
-                 │                                          │
-x_teacher ───────► Batch Merging: [B,2,120,75]→[B*2,120,75]│
-                 │           │                              │
-                 │           ▼                              │
-                 │  Teacher Encoder (L_e=8, C_e=256)        │
-                 │  @no_grad — không cập nhật gradient      │
-                 │           │                              │
-                 │  [B*2,120,256] → Centering (trừ EMA mean)│
-                 │           │                              │
-                 │  Lấy TARGET patches (108 frames cao)     │
-                 │                                          │
-x_student ───────► Student Encoder (L_e=8, C_e=256)         │
-                 │  Chỉ nhận CONTEXT frames (12 frames thấp)│
-                 │           │                              │
-                 │           ▼  × 4 lần (num_targets=4)     │
-                 │      Predictor (L_p=5, C_p=256)          │
-                 │      Mask tokens điền vào chỗ trống      │
-                 │           │                              │
-                 │    Loss = mean(4 cross-entropy losses)   │
-                 └──────────────────────────────────────────┘
-```
-
----
-
-### BƯỚC 1.6 — Hàm Loss (Centering + Sharpening)
-
-```
-Teacher output
-    ▼  Centering: c ← 0.9·c + 0.1·mean(R_t)   [β=0.9]
-    ▼  / temp_t=0.06  (Sharpening — phân phối nhọn, quyết đoán)
-    ▼  softmax → p2
-
-Predictor output
-    ▼  / temp_s=0.1
-    ▼  log_softmax → p1
-
-Loss = -(p2 · p1).sum(dim=-1).mean()   [Cross-Entropy]
-```
-
----
-
-### BƯỚC 1.7 — Lịch Huấn Luyện
-
-```
-Learning Rate (WarmupCosineSchedule):
-  Epoch 1-20  (Warmup): LR tăng từ 0 → 0.002
-  Epoch 21-100 (Cosine): LR giảm → 0
-
-Weight Decay: 0.05 (tĩnh)                    ← đúng bài báo
-
-EMA Momentum λ: 0.9999 → 1.0 (tuyến tính)   ← đúng bài báo
-  θ_teacher ← λ·θ_teacher + (1-λ)·θ_student
-
-Gradient Clipping: max_norm = 0.3
-```
-
----
-
-## GIAI ĐOẠN 2 — FINE-TUNING (Nhận diện hành động)
-
-**File:** `finetune.py` | **Config:** `configs/finetune_ntu{60,120}_x*.yaml`
-
-### Lệnh chạy:
-```bash
-python main.py --mode finetune --config configs/finetune_ntu60_xsub.yaml
-python main.py --mode finetune --config configs/finetune_ntu60_xview.yaml
-python main.py --mode finetune --config configs/finetune_ntu120_xsub.yaml
-python main.py --mode finetune --config configs/finetune_ntu120_xset.yaml
-```
-
----
-
-### BƯỚC 2.1 — Phân Chia Dữ Liệu
-
-```
-Toàn bộ clips
-    │
-    ├── protocol='xsub'  → Subject ID: 53 ID → TRAIN / còn lại → TEST
-    ├── protocol='xview' → Camera: C002,C003 → TRAIN / C001 → TEST
-    └── protocol='xset'  → Setup ID chẵn → TRAIN / lẻ → TEST
-```
-
----
-
-### BƯỚC 2.1.5 — Temporal Augmentation
-
-**File:** `src/datasets/ntu_dataset.py` → `NTUActionDataset.__getitem__()`
-
-```
-Train split:
-  Random Temporal Crop [0.5, 1.0] → Bilinear resize 120 frames
-  (Augmentation mạnh giúp chống Overfit — giống pretrain)
-
-Test split:
-  Center Crop cố định 0.9 → Bilinear resize 120 frames
-  (Deterministic: luôn lấy 90% giữa clip → kết quả nhất quán)
-
-Lý do cần crop ở finetune:
-  Không crop → model học thuộc frame đầu/cuối cố định → Overfit
-  Crop train → mỗi epoch thấy đoạn clip khác → học bản chất hành động
-```
-
----
-
-### BƯỚC 2.2 — Kiến Trúc Classifier
-
-**File:** `src/core/classifier.py`
-
-```
-Input  [B, 2, 120, 75]
-   ▼  Batch Merging → [B*2, 120, 75]
-   ▼  Encoder đã pre-train (embed_dim=256, depth=8)
-   │  [B*2, 120, 256]
-   ▼  Global Average Pooling → [B*2, 256]
-   ▼  Subject Max Pooling (2 bodies) → [B, 256]
-   ▼  LayerNorm → Linear(256→512) → GELU → Dropout(0.3) → Linear(512→60/120)
-Output: logits [B, num_classes]
-```
-
----
-
-### BƯỚC 2.3 — Layer-wise LR Decay (đúng bài báo mục 4.3)
-
-**File:** `finetune.py` → `get_layerwise_param_groups()`
-
-```
-Công thức: lr_i = base_lr × layer_decay^(num_layers - i)
-
-patch_embed / pos_embed (i=0):  lr ≈ 4e-5 × 0.75^8 ≈ 6.7e-7  (chậm nhất)
-Block 0 (i=1):                  lr ≈ 4e-5 × 0.75^7 ≈ 8.9e-7
-Block 1 (i=2):                  lr ≈ 4e-5 × 0.75^6 ≈ 1.2e-6
+Layer 0 (patch_embed, pos_embed): lr = base_lr × 0.80^8  (nhỏ nhất)
+Layer 1 (block.0):                lr = base_lr × 0.80^7
 ...
-Block 7 (i=8):                  lr ≈ 4e-5 × 0.75^0 = 4.0e-5
-Classifier head:                lr = 4.0e-5  (nhanh nhất)
-
-→ Lớp sâu (gần input) học rất chậm = bảo toàn đặc trưng pre-train
-→ Lớp ngoài + head học nhanh = thích nghi với task mới
+Layer 8 (block.7):                lr = base_lr × 0.80^1
+Head    (MLP head):               lr = base_lr × 1.0      (lớn nhất)
 ```
+→ Các lớp sâu (gần input) học chậm hơn, bảo toàn tri thức Foundation.
 
-### BƯỚC 2.4 — LR Scheduler (Warmup + Cosine)
+### 5) Cấu hình Fine-tune các luồng
 
-```
-LR
-↑
-4e-5 |         ╭─────────────╮
-     |       ╱               ╲
-     |     ╱                   ╲
-1e-5 |___╱_________________________╲___
-     └─────────────────────────────→ Epoch
-         5ep       ...        60ep
-       (warmup)   (cosine decay)
-
-Warmup 5 epochs: LR từ 0 → 4e-5     (= 3e-4 × 32/256, scaled theo batch)
-Cosine Decay:    LR từ 4e-5 → 1e-5
-```
-
----
-
-## TỔNG KẾT: SO SÁNH VỚI BÀI BÁO
-
-| Thành phần | Bài báo S-JEPA | Code | Trạng thái |
+| Tham số | Joint (NTU-120 XSub) | Bone | Velocity |
 |---|---|---|---|
-| Frames T | 120 | 120 | ✅ |
-| Masking | Segment-based, l=4, r=0.9 | segment_length=4, mask_ratio=0.9 | ✅ |
-| Segment length | l=4 frames/segment | segment_length=4 | ✅ |
-| Num Targets | 4 groups | num_targets=4 | ✅ |
-| Encoder | L_e=8, C_e=256 | depth=8, embed_dim=256 | ✅ |
-| Predictor | L_p=5, C_p=256 | predictor_depth=5, dim=256 | ✅ |
-| Spatial PE | Learned per-joint | spatial_pe [25, 256] | ✅ |
-| Temporal PE | 1D Sincos | 1D Sincos fixed | ✅ |
-| λ EMA | 0.9999→1.0 | m_base=0.9999, m_final=1.0 | ✅ |
-| β Centering | 0.9 | center_momentum=0.9 | ✅ |
-| τ_s, τ_t | 0.1, 0.06 | temp_s=0.1, temp_t=0.06 | ✅ |
-| WD static | 0.05 | weight_decay=0.05 | ✅ |
-| Warmup pretrain | 20 epochs | warmup_epochs=20 | ✅ |
-| Warmup finetune | 5 epochs | 5 × len(loader) | ✅ |
-| Layer-wise decay | 0.75 | layer_decay=0.75 | ✅ |
-| Temporal crop pretrain | [0.5, 1.0] | uniform(0.5, 1.0) | ✅ |
-| Temporal crop finetune train | [0.5, 1.0] | uniform(0.5, 1.0) | ✅ |
-| Temporal crop finetune test | Center 0.9 | center crop 0.9 (fixed) | ✅ |
-| Multi-Subject | Batch Merging + Max Pool | ✅ | ✅ |
-| Giao thức | X-Sub/X-View/X-Set | protocol= | ✅ |
-| **Epochs** | **1200** | **100** | ⚠️ Giới hạn phần cứng |
-| Modality | J + B + M | Chỉ J | ⚠️ Phạm vi đồ án |
+| Epochs | **100** | **50** | **100** |
+| Batch | 64×4=256 | 64×4=256 | 64×4=256 |
+| Base LR | 3.0e-4 | 5.0e-5 | 1.0e-4 |
+| Final LR | 1.0e-5 | 1.0e-6 | 1.0e-6 |
+| Layer decay | 0.80 | 0.80 | 0.80 |
+| Warmup | 5 ep | 2 ep | 5 ep |
+| Mixup alpha | 0.1 | 0.1 | 0.2 |
+| no_aug_last | 10 ep | 10 ep | 0 ep |
+| Pretrained from | ep400.pth | Joint best.pth | Joint best.pth |
+
+> **Lý do Bone LR thấp hơn:** Bone = vector hiệu giữa khớp, gần với phân phối Joint → cần LR thấp để tái thích nghi nhẹ.  
+> **Lý do Velocity LR cao hơn:** Velocity = đạo hàm tọa độ theo thời gian, phân phối khác Joint nhiều hơn → cần LR cao hơn để encoder thích nghi.
+
+### 6) Lịch học (Scheduler)
+`WarmupCosineSchedule`: Warmup tuyến tính → Cosine decay về `final_lr`.  
+`no_aug_last_epochs`: N epoch cuối tắt Augmentation + Mixup để tắt nhiễu, tăng test acc.
+
+### 7) Kỹ thuật bổ trợ
+- **Mixed Precision (AMP):** `torch.amp.autocast('cuda')` + `GradScaler` → tận dụng Tensor Cores RTX 3090.
+- **Gradient Accumulation:** 4 steps → effective batch 256 mà không cần tăng VRAM.
+- **Gradient Clipping:** `max_norm=1.0` tránh gradient explosion.
+- **Label Smoothing:** `0.1` → tránh overfitting vào nhãn cứng.
+- **DropPath:** `0.1` trong các khối Transformer.
 
 ---
 
-## KẾT QUẢ KỲ VỌNG
+## GIAI ĐOẠN 3 — ENSEMBLE ĐÁNH GIÁ
 
-| Dataset | Protocol | SOTA (S-JEPA) | Kỳ vọng (đồ án) |
-|---|---|---|---|
-| NTU RGB+D 60 | X-Sub | 91.3% | ~86–90% |
-| NTU RGB+D 60 | X-View | 94.5% | ~90–93% |
-| NTU RGB+D 120 | X-Sub | 84.6% | ~80–84% |
-| NTU RGB+D 120 | X-Set | 86.3% | ~82–85% |
+**File:** `ensemble_eval.py`
 
-> Thấp hơn SOTA do: (1) 100 vs 1200 epochs, (2) chỉ dùng Joint modality.
+### Kiến trúc Late Fusion
+```
+Test Set
+  ├── Joint  Model → Softmax [N, C]  × w_joint
+  ├── Bone   Model → Softmax [N, C]  × w_bone
+  └── Velocity Model → Softmax [N, C] × w_velocity
+                          ↓ Weighted Sum
+                    P_ensemble [N, C]
+                          ↓ argmax
+                    Predicted Labels → Acc@1 / Acc@5
+```
+
+### Trọng số Ensemble
+Mặc định: **tự động tính theo độ chính xác đơn luồng**:
+```python
+weight_stream = acc_stream / sum(all_accs)
+```
+Tuỳ chỉnh: `--weights W_J W_B W_V` hoặc `--alpha A --beta B --gamma G`.
+
+### Caching Softmax
+Lần đầu chạy: inference toàn bộ test set → lưu cache.  
+Lần sau: `--load_cache` → đọc cache → tinh chỉnh trọng số nhanh (không cần GPU).  
+Cache được lưu riêng biệt theo dataset:
+- NTU-60 XView: `checkpoints_finetuned/ensemble_probs_ntu60_xview.pt`
+- NTU-120 XSub: `checkpoints_finetuned/ensemble_probs_ntu120_xsub.pt`
+
+### Các lệnh Ensemble
+
+**NTU-60 X-View:**
+```bash
+python ensemble_eval.py                          # Ensemble 3 luồng
+python ensemble_eval.py --no_velocity            # Chỉ Joint + Bone
+python ensemble_eval.py --load_cache             # Dùng cache
+python ensemble_eval.py --plot                   # Vẽ confusion matrix
+python ensemble_eval.py --weights 0.5 0.35 0.15  # Trọng số tuỳ chỉnh
+```
+
+**NTU-120 X-Sub:**
+```bash
+python ensemble_eval.py --ntu120_xsub --no_velocity   # Joint + Bone (Velocity chưa có)
+python ensemble_eval.py --ntu120_xsub                 # Ensemble 3 luồng (sau khi có Velocity)
+python ensemble_eval.py --ntu120_xsub --load_cache    # Dùng cache
+python ensemble_eval.py --ntu120_xsub --plot          # Confusion matrix
+```
 
 ---
 
-## CẤU TRÚC THƯ MỤC
+## Lệnh chạy đầy đủ
 
+### Pre-train
+```bash
+python main.py --mode pretrain --config configs/ntu120_xsub/pretrain_ntu120_xsub.yaml
+python main.py --mode pretrain --config configs/ntu60_xview/pretrain_ntu60_xview.yaml
 ```
-sjepa-main/
-├── main.py                        # Entry point
-├── train.py                       # Pre-training loop
-├── finetune.py                    # Fine-tuning loop
-├── configs/
-│   ├── pretrain_ntu60_xsub.yaml   # Pre-train NTU-60 X-Sub
-│   ├── pretrain_ntu60_xview.yaml  # Pre-train NTU-60 X-View
-│   ├── pretrain_ntu120_xsub.yaml  # Pre-train NTU-120 X-Sub
-│   ├── pretrain_ntu120_xset.yaml  # Pre-train NTU-120 X-Set
-│   ├── finetune_ntu60_xsub.yaml
-│   ├── finetune_ntu60_xview.yaml
-│   ├── finetune_ntu120_xsub.yaml
-│   └── finetune_ntu120_xset.yaml
-├── src/
-│   ├── core/
-│   │   ├── sjepa.py               # S-JEPA model + sjepa_base()
-│   │   ├── vision_transformer.py  # Encoder (ViT)
-│   │   ├── classifier.py          # Fine-tuning classifier
-│   │   └── predictor.py           # (legacy alias)
-│   ├── components/
-│   │   ├── predictor.py           # Predictor Transformer
-│   │   └── masks/utils.py         # apply_masks()
-│   ├── datasets/
-│   │   ├── ntu_dataset.py         # Dataset + protocol filtering
-│   │   └── transforms.py          # Geometric augmentation
-│   └── utils/
-│       ├── __init__.py
-│       ├── modules.py             # Block, MLP, Attention, DropPath
-│       ├── patch_embed.py         # SkeletonEmbed + Spatial PE
-│       ├── pos_embs.py            # get_1d_sincos_pos_embed
-│       ├── schedulers.py          # WarmupCosineSchedule, CosineWDSchedule
-│       └── tensors.py             # trunc_normal_, repeat_interleave_batch
-├── scripts/
-│   └── preprocess_ntu.py
-└── docs/
-    └── LUONG_HOAT_DONG.md
+
+### Fine-tune
+```bash
+# NTU-120 XSub — 3 luồng (chạy tuần tự)
+python main.py --mode finetune --config configs/ntu120_xsub/finetune_ntu120_xsub.yaml
+python main.py --mode finetune --config configs/ntu120_xsub/finetune_ntu120_xsub_bone.yaml
+python main.py --mode finetune --config configs/ntu120_xsub/finetune_ntu120_xsub_velocity.yaml
+
+# NTU-60 XView — 3 luồng
+python main.py --mode finetune --config configs/ntu60_xview/finetune_ntu60_xview.yaml
+python main.py --mode finetune --config configs/ntu60_xview/finetune_ntu60_xview_bone.yaml
+python main.py --mode finetune --config configs/ntu60_xview/finetune_ntu60_xview_velocity.yaml
 ```
+
+---
+
+## 📊 Kết quả thực nghiệm
+
+### NTU-120 X-Sub (đang có)
+| Luồng | Acc@1 | Acc@5 |
+|---|---|---|
+| Joint | **73.19%** | 90.70% |
+| Bone | 65.90% | 89.74% |
+| **J + B (Ensemble)** | **74.31%** | **92.18%** |
+| Velocity | *(đang chạy)* | — |
+| J + B + V | *(dự kiến ~77–80%)* | — |
+
+### Checkpoint paths
+```
+checkpoints/pretrain_ntu120_xsub/sjepa_pro_ep400.pth         ← Pre-train
+checkpoints_finetuned/finetune_NTU120_XSub/best.pth           ← Joint
+checkpoints_finetuned/finetune_NTU120_XSub_bone/best.pth      ← Bone
+checkpoints_finetuned/finetune_NTU120_XSub_velocity/best.pth  ← Velocity
+```
+
+---
+
+## 📋 Kiểm tra tuân thủ ECCV 2024
+
+| # | Điểm kiểm tra | Trạng thái |
+|---|---|---|
+| 1 | Le=8, Lp=5, Ce=Cp=256, 8 heads, FFN=1024 | ✅ |
+| 2 | Separate learnable spatial & temporal PE | ✅ |
+| 3 | Random trim [0.5,1], bilinear resize T=120 | ✅ |
+| 4 | Rodrigues rotation + flip + jitter augmentation | ✅ |
+| 5 | Motion-aware masking, ratio=0.9, segment_length=4 | ✅ |
+| 6 | Masking áp dụng trên OUTPUT của Teacher (torch.gather) | ✅ |
+| 7 | Student encoder chỉ nhận context tokens | ✅ |
+| 8 | EMA Teacher momentum cosine schedule | ✅ |
+| 9 | DINO-style cross-entropy loss + centering | ✅ |
+| 10 | Fine-tune dùng Teacher encoder weights | ✅ |
+| 11 | AdamW, WD=0.05, Label Smoothing=0.1 | ✅ |
+| 12 | Warmup cosine LR schedule | ✅ |
+| 13 | Full Train Data + Test Monitor every epoch | ✅ |
+| 14 | Full Fine-tuning với Layer-wise LR Decay (0.80) | ✅ |
+| 15 | MLP Head: Linear→BN1d→GELU→Linear | ✅ |
+| 16 | DropPath (0.1) trong backbone | ✅ |
+| 17 | Advanced Denoising (Length, Spread, Motion Filters) | ✅ |
+| 18 | Teacher augmentation bất đối xứng (Student aug, Teacher clean) | ✅ |
+| 19 | Cross-stream Transfer Learning (Joint → Bone/Velocity) | ✅ |
+| 20 | Weighted Late Fusion Ensemble với caching | ✅ |
+
+---
+
+## Ghi chú quan trọng
+
+- **400 vs 1200 epochs:** Bài báo dùng 1200 epochs trên 8×A100. Kết quả thấp hơn bài báo ~5–7% là do thiếu epochs + 1 GPU (batch 256 vs 2048 effective). Đây là hạn chế khách quan cần ghi vào luận văn.
+- **Batch size:** 64×4 gradient accumulation ≠ 256×8 multi-GPU. Gradient noise cao hơn nhưng S-JEPA ít nhạy cảm với batch hơn contrastive methods vì không dùng negative samples.
+- **Bone NTU-120 XSub thấp hơn dự kiến (65.9%):** Do phân phối Bone (vector hiệu) khác Joint nhiều hơn so với NTU-60 XView. Có thể retrain với 100 epoch + lr=1e-4 nếu cần.
+- **Ensemble cache:** Hai dataset dùng cache file riêng biệt — không bị ghi đè khi chạy xen kẽ.

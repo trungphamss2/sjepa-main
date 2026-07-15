@@ -44,6 +44,14 @@ class WarmupCosineSchedule(object):
 
         return new_lr
 
+    def state_dict(self):
+        """Returns the state of the scheduler as a dict."""
+        return {key: value for key, value in self.__dict__.items() if key != "optimizer"}
+
+    def load_state_dict(self, state_dict):
+        """Loads the schedulers state."""
+        self.__dict__.update(state_dict)
+
 
 class CosineWDSchedule(object):
 
@@ -68,5 +76,13 @@ class CosineWDSchedule(object):
             if ("WD_exclude" not in group) or not group["WD_exclude"]:
                 group["weight_decay"] = new_wd
         return new_wd
+
+    def state_dict(self):
+        """Returns the state of the scheduler as a dict."""
+        return {key: value for key, value in self.__dict__.items() if key != "optimizer"}
+
+    def load_state_dict(self, state_dict):
+        """Loads the schedulers state."""
+        self.__dict__.update(state_dict)
 
 

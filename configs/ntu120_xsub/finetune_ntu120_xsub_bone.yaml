@@ -1,0 +1,44 @@
+# S-JEPA Finetune — NTU-120 | X-Sub Protocol | Bone Stream
+# Kế thừa Encoder từ Joint best.pth (Transfer Learning liên luồng)
+# Chỉ cần 50 epochs — Joint đã trang bị tri thức nền rồi
+task: "NTU-120 Action Classification - Cross Subject - Bone"
+device: "cuda"
+
+data:
+  paths:
+    - "./DATA/nturgb+d_skeletons"       # NTU-60
+    - "./DATA/nturgb+d120_skeletons"    # NTU-120 (phần mở rộng)
+  max_frames: 120
+  protocol: "xsub"
+  modality: "bone"   # ← Luồng Bone
+
+model:
+  num_classes: 120
+  embed_dim: 256
+  segment_length: 4
+  # KẾ THỪA từ Joint fine-tuned (không phải pretrain nữa)
+  pretrained_path: "checkpoints_finetuned/finetune_NTU120_XSub/best.pth"
+  dropout: 0.0
+  min_pretrained_match_ratio: 0.9
+
+training:
+  epochs: 50             # Chỉ cần 50 epochs — Joint đã trang bị tri thức nền rồi
+  batch_size: 64
+  grad_accum_steps: 4   # Effective batch size = 256
+  lr: 5.0e-5            # LR thấp để bảo toàn tri thức kế thừa từ Joint
+  final_lr: 1.0e-6
+  layer_decay: 0.80
+  weight_decay: 0.05
+  mixup: 0.1
+  label_smoothing: 0.1
+  drop_path: 0.1
+  save_every: 10
+  warmup_epochs: 2      # Warmup ngắn — encoder đã ổn định từ Joint
+  no_aug_last_epochs: 10
+  early_stopping_patience: 0
+  num_workers: 8
+  pin_memory: true
+
+wandb:
+  project: "ntu-classifier"
+  name: "finetune_NTU120_XSub_bone"

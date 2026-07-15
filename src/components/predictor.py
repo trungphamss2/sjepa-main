@@ -6,7 +6,6 @@ import torch.nn as nn
 
 from src.components.masks.utils import apply_masks
 from src.utils.modules import Block
-from src.utils.pos_embs import get_1d_sincos_pos_embed
 from src.utils.tensors import repeat_interleave_batch, trunc_normal_
 
 class VisionTransformerPredictor(nn.Module):
@@ -14,6 +13,8 @@ class VisionTransformerPredictor(nn.Module):
     def __init__(
         self,
         num_frames=120,
+        segment_length=4,
+        num_joints=25,
         embed_dim=768,
         predictor_embed_dim=384,
         out_embed_dim=None,
@@ -32,7 +33,9 @@ class VisionTransformerPredictor(nn.Module):
     ):
         super().__init__()
         self.num_frames = num_frames
-        self.num_patches = num_frames
+        self.segment_length = segment_length
+        self.num_joints = num_joints
+        self.num_patches = (num_frames // segment_length) * num_joints
         self.embed_dim = embed_dim
         self.predictor_embed_dim = predictor_embed_dim
 
@@ -44,8 +47,10 @@ class VisionTransformerPredictor(nn.Module):
                 [nn.Parameter(torch.zeros(1, 1, predictor_embed_dim)) for i in range(num_mask_tokens)]
             )
 
-        self.predictor_pos_embed = nn.Parameter(torch.zeros(1, num_frames, predictor_embed_dim), requires_grad=False)
-        self._init_pos_embed(self.predictor_pos_embed.data)
+        self.predictor_pos_embed = nn.Parameter(
+            torch.zeros(1, self.num_patches, predictor_embed_dim), requires_grad=True
+        )
+        trunc_normal_(self.predictor_pos_embed, std=0.02)
 
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, depth)]
         self.predictor_blocks = nn.ModuleList([
@@ -65,10 +70,6 @@ class VisionTransformerPredictor(nn.Module):
         self.predictor_proj = nn.Linear(predictor_embed_dim, out_embed_dim or embed_dim, bias=True)
         self.init_std = init_std
         self.apply(self._init_weights)
-
-    def _init_pos_embed(self, pos_embed):
-        sincos = get_1d_sincos_pos_embed(pos_embed.size(-1), self.num_frames, cls_token=False)
-        pos_embed.copy_(torch.from_numpy(sincos).float().unsqueeze(0))
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):

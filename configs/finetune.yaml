@@ -15,16 +15,23 @@ data:
 model:
   num_classes: 120
   embed_dim: 256
+  segment_length: 4
   pretrained_path: "checkpoints/pretrain_ntu120_xsub/sjepa_pro_ep300.pth"
+  dropout: 0.0
+  min_pretrained_match_ratio: 0.9
 
 training:
   epochs: 100
-  batch_size: 32
-  lr: 4.0e-5             # 3e-4 (paper) × 32/256 = 3.75e-5 ≈ 4e-5
+  batch_size: 64
+  grad_accum_steps: 4    # Effective batch size = 256
+  lr: 3.0e-4
+  final_lr: 1.0e-5
   layer_decay: 0.75      # Layer-wise LR decay — đúng bài báo
   weight_decay: 0.05
   save_every: 10
-  early_stopping_patience: 10
+  early_stopping_patience: 0
+  num_workers: 8
+  pin_memory: true
 
 wandb:
   project: "ntu-classifier"

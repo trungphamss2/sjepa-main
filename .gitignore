@@ -11,5 +11,12 @@ wandb/
 __pycache__/
 *.pyc
 
+# Loại bỏ checkpoints và file weights nặng (tránh lỗi giới hạn 100MB của GitHub)
+checkpoints/
+checkpoints_finetuned/
+*.pth
+*.pt
+*.npy
+
 # Loại bỏ thư mục con bị lồng (nếu có)
 sjepa-main/

@@ -10,6 +10,7 @@ data:
     - "./DATA/nturgb+d_skeletons"
   max_frames: 120
   mask_ratio: 0.9       # Segment-based masking, l=4, r=0.9
+  segment_length: 4
   protocol: "xsub"
   num_classes: 60
 
@@ -19,14 +20,16 @@ model:
   embed_dim: 256         # C_e = 256 — đúng bài báo
   depth: 8               # L_e = 8  — đúng bài báo
   num_heads: 8
+  segment_length: 4
   num_targets: 4
   temp_s: 0.1
   temp_t: 0.06
 
 training:
-  epochs: 300            # 300 epochs (25% của bài báo)
-  batch_size: 128
-  lr: 0.002
+  epochs: 300
+  batch_size: 64
+  grad_accum_steps: 4    # Effective batch size = 256
+  lr: 0.001
   weight_decay: 0.05
   weight_decay_final: 0.05
   grad_clip: 0.3
@@ -39,4 +42,4 @@ wandb:
   name: "pretrain_NTU60_XSub"
 
 training_options:
-  resume: true
+  resume: false

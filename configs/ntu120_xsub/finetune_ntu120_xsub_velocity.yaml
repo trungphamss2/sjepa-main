@@ -1,0 +1,43 @@
+# S-JEPA Finetune — NTU-120 | X-Sub Protocol | Velocity Stream
+# Kế thừa Encoder từ Joint best.pth (Transfer Learning liên luồng)
+task: "NTU-120 Action Classification - Cross Subject - Velocity"
+device: "cuda"
+
+data:
+  paths:
+    - "./DATA/nturgb+d_skeletons"       # NTU-60
+    - "./DATA/nturgb+d120_skeletons"    # NTU-120 (phần mở rộng)
+  max_frames: 120
+  protocol: "xsub"
+  modality: "velocity"   # ← Luồng Velocity (Motion)
+
+model:
+  num_classes: 120
+  embed_dim: 256
+  segment_length: 4
+  # KẾ THỪA từ Joint fine-tuned (có Attention Pooling)
+  pretrained_path: "checkpoints_finetuned/finetune_NTU120_XSub_Attention/best.pth"
+  dropout: 0.0
+  min_pretrained_match_ratio: 0.9
+
+training:
+  epochs: 100               # Velocity cần nhiều thời gian thích nghi hơn Bone
+  batch_size: 64
+  grad_accum_steps: 4
+  lr: 1.0e-4                # LR cao hơn Bone — Velocity có pattern khác Joint nhiều hơn
+  final_lr: 1.0e-6
+  layer_decay: 0.80
+  weight_decay: 0.05
+  mixup: 0.2                # Tăng nhẹ Mixup để regularize Velocity
+  label_smoothing: 0.1
+  drop_path: 0.1
+  save_every: 10
+  warmup_epochs: 5
+  no_aug_last_epochs: 10    # Bật No-Aug 10 epoch cuối để kích nổ accuracy cho Velocity!
+  early_stopping_patience: 0
+  num_workers: 8
+  pin_memory: true
+
+wandb:
+  project: "ntu-classifier"
+  name: "finetune_NTU120_XSub_velocity"

@@ -1,0 +1,43 @@
+# S-JEPA Finetune — NTU-120 | X-Sub Protocol
+# Cấu hình thử nghiệm cơ chế Spatially-Aware Attention Pooling
+task: "NTU-120 Action Classification - Cross Subject (Attention Pooling)"
+device: "cuda"
+
+data:
+  paths:
+    - "./DATA/nturgbd_skeletons_s001_to_s017/nturgb+d_skeletons"     # NTU-60 (A001-A060)
+    - "./DATA/nturgbd_skeletons_s018_to_s032"  # NTU-120 (A001-A120)
+  max_frames: 120
+  protocol: "xsub"
+  modality: "joint"   # Mặc định test trên luồng Joint
+
+model:
+  num_classes: 120                                   # NTU-120 có 120 hành động
+  embed_dim: 256
+  depth: 8
+  num_heads: 8
+  segment_length: 4
+  # QUAN TRỌNG: Trỏ tới Checkpoint NTU-120 XSub Fast vừa train xong
+  pretrained_path: "checkpoints/pretrain_ntu120_xsub/sjepa_pro_ep400.pth"
+  dropout: 0.1                                       # Chống Overfit trong lúc Finetune
+  drop_path: 0.1
+  min_pretrained_match_ratio: 0.9
+
+training:
+  epochs: 100
+  batch_size: 128
+  grad_accum_steps: 2  # Effective batch size = 256 (128 x 2)
+  lr: 3.0e-4           # Base LR cho Finetune
+  min_lr: 1.0e-5
+  layer_decay: 0.80    # Giữ nguyên Layer Decay tiêu chuẩn (0.8)
+  weight_decay: 0.05
+  mixup: 0.1                                        
+  label_smoothing: 0.1
+  save_every: 20
+  warmup_epochs: 5
+  no_aug_last_epochs: 10 # 10 epoch cuối tắt Augmentation để tránh học vẹt
+  early_stopping_patience: 0
+
+wandb:
+  project: "ntu-classifier"
+  name: "finetune_NTU120_XSub_Attention"

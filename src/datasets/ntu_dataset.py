@@ -21,16 +21,24 @@ def read_ntu_skeleton(file_path):
         lines = f.readlines()
     if not lines: return None
     num_frames = int(lines[0].strip())
+    
+    # BƯỚC 1: Đọc toàn bộ file một cách linh hoạt (Dynamic)
     current_line = 1
-    all_frames = []
+    all_frames_raw = []
+    max_bodies_in_file = 0
+    
     for _ in range(num_frames):
         if current_line >= len(lines): break
         num_bodies = int(lines[current_line].strip())
         current_line += 1
-        if num_bodies == 0:
-            all_frames.append(all_frames[-1] if all_frames else np.zeros((2, 25, 3)))
-            continue
         
+        max_bodies_in_file = max(max_bodies_in_file, num_bodies)
+        
+        if num_bodies == 0:
+            # Nếu frame trống, copy frame trước đó hoặc mảng rỗng
+            all_frames_raw.append(all_frames_raw[-1] if all_frames_raw else [])
+            continue
+            
         frame_bodies = []
         for b in range(num_bodies):
             current_line += 1
@@ -39,19 +47,28 @@ def read_ntu_skeleton(file_path):
             joints = []
             for j in range(num_joints):
                 data = lines[current_line].strip().split()
-                if b < 2:  # Chỉ lấy tối đa 2 người (tiêu chuẩn NTU)
-                    joints.append([float(data[0]), float(data[1]), float(data[2])])
+                joints.append([float(data[0]), float(data[1]), float(data[2])])
                 current_line += 1
-            if b < 2:
-                frame_bodies.append(joints)
-                
-        # Bổ sung số 0 nếu chỉ có 1 người trên khung hình (Zero Padding)
-        if len(frame_bodies) == 0:
-            frame_bodies = [np.zeros((25, 3)), np.zeros((25, 3))]
-        elif len(frame_bodies) == 1:
-            frame_bodies.append(np.zeros((25, 3)))
+            frame_bodies.append(joints)
             
-        all_frames.append(np.array(frame_bodies)) # [2, 25, 3]
+        all_frames_raw.append(frame_bodies)
+        
+    # BƯỚC 2: Đồng bộ hóa kích thước mảng (Zero Padding)
+    # Đảm bảo tối thiểu là 2 người để tương thích với cấu trúc mạng chuẩn
+    target_bodies = max(2, max_bodies_in_file)
+    
+    all_frames = []
+    for frame_bodies in all_frames_raw:
+        # Nếu frame đang rỗng (do lấy từ if num_bodies == 0 ở trên mà không có frame trước)
+        if not frame_bodies:
+            frame_bodies = []
+            
+        # Độn thêm người "tàng hình" (Zero Padding) cho đến khi đủ target_bodies
+        while len(frame_bodies) < target_bodies:
+            frame_bodies.append(np.zeros((25, 3)).tolist())
+            
+        all_frames.append(np.array(frame_bodies)) # [target_bodies, 25, 3]
+        
     return np.array(all_frames) if all_frames else None
 
 
@@ -99,31 +116,37 @@ def motion_aware_masking(skeleton, mask_ratio=0.9, segment_length=4):
     """
     T = skeleton.shape[0]
     l = segment_length
-    num_segments = T // l                           # 120 // 4 = 30 segments
+    num_segments = T // l
+    if num_segments == 0:
+        raise ValueError("segment_length lớn hơn số frame hiện có.")
 
-    # 1. Tính frame-level motion
-    diff   = np.abs(skeleton[1:] - skeleton[:-1]).sum(axis=-1)  # [T-1]
-    motion = np.concatenate([[0.0], diff])                       # [T]
+    # Token-level motion over (segment, joint) following paper tokenization.
+    # skeleton: [T, 150] -> [T, 2, 25, 3] -> sum over bodies: [T, 25, 3]
+    skel = skeleton[:, :150].reshape(T, 2, 25, 3).sum(axis=1)
+    # Frame-level joint motion: [T,25]
+    frame_joint_motion = np.zeros((T, 25), dtype=np.float32)
+    frame_joint_motion[1:] = np.abs(skel[1:] - skel[:-1]).sum(axis=-1)
+    # Segment-joint motion: [Te,25]
+    seg_joint_motion = frame_joint_motion[:num_segments * l].reshape(num_segments, l, 25).sum(axis=1)
+    token_motion = seg_joint_motion.reshape(-1)  # [Te*25]
 
-    # 2. Tính segment-level motion = tổng motion của l frames trong segment
-    seg_motion = np.array([
-        motion[i*l : (i+1)*l].sum()
-        for i in range(num_segments)
-    ])  # [30]
+    num_tokens = token_motion.shape[0]
+    num_target_tokens = int(num_tokens * mask_ratio)
+    if num_target_tokens <= 0 or num_target_tokens >= num_tokens:
+        raise ValueError("mask_ratio không hợp lệ cho số token hiện tại.")
 
-    # 3. Sort segments theo motion giảm dần
-    sorted_segs = np.argsort(seg_motion)[::-1]      # [30]
+    # Sample target indices with motion-aware probabilities (paper style),
+    # instead of deterministic top-k selection.
+    motion = np.maximum(token_motion, 0.0)
+    probs = motion + 1e-6
+    probs = probs / probs.sum()
 
-    # 4. Chọn top segments bị che
-    num_mask_segs = int(num_segments * mask_ratio)  # 30 × 0.9 = 27 segments bị che
-    target_segs   = np.sort(sorted_segs[:num_mask_segs])   # [27]
-    context_segs  = np.sort(sorted_segs[num_mask_segs:])   # [3]
 
-    # 5. Chuyển segment → frame indices (4 frames liên tiếp mỗi segment)
-    target_idx  = np.array([i for seg in target_segs
-                             for i in range(seg*l, (seg+1)*l)], dtype=np.int64)   # [108]
-    context_idx = np.array([i for seg in context_segs
-                             for i in range(seg*l, (seg+1)*l)], dtype=np.int64)   # [12]
+    all_idx = np.arange(num_tokens, dtype=np.int64)
+    target_idx = np.random.choice(all_idx, size=num_target_tokens, replace=False, p=probs)
+    context_idx = np.setdiff1d(all_idx, target_idx, assume_unique=False)
+    target_idx = np.sort(target_idx).astype(np.int64)
+    context_idx = np.sort(context_idx).astype(np.int64)
 
     return target_idx, context_idx
 
@@ -138,13 +161,35 @@ def extract_subject_id(path):
 def _load_files(data_dirs):
     """Helper: quét và trả về danh sách file hợp lệ từ nhiều thư mục."""
     all_paths = []
+    seen_blacklists = set()  # Tránh in thông báo trùng lặp khi nhiều thư mục dùng chung blacklist
+
     for d in data_dirs:
+        # Resolve về absolute path để tránh sai lệch khi chạy từ working dir khác
+        d = os.path.abspath(d)
         if not os.path.isdir(d): continue
+
+        # Tìm missing_skeletons.txt ở nhiều vị trí theo thứ tự ưu tiên
         blacklist = set()
-        blacklist_file = os.path.join(d, '..', 'missing_skeletons.txt')
-        if os.path.exists(blacklist_file):
-            with open(blacklist_file, 'r', encoding='utf-8', errors='ignore') as f:
+        candidate_paths = [
+            os.path.join(d, '..', 'missing_skeletons.txt'),   # DATA/missing_skeletons.txt
+            os.path.join(d, 'missing_skeletons.txt'),          # Ngay trong thư mục data
+            os.path.join(d, '..', '..', 'missing_skeletons.txt'),  # 2 cấp lên
+        ]
+        blacklist_file_found = None
+        for candidate in candidate_paths:
+            if os.path.exists(candidate):
+                blacklist_file_found = os.path.abspath(candidate)
+                break
+
+        if blacklist_file_found:
+            with open(blacklist_file_found, 'r', encoding='utf-8', errors='ignore') as f:
                 blacklist = {line.strip() for line in f if line.strip()}
+            # Chỉ in lần đầu tiên tìm thấy file blacklist này
+            if blacklist_file_found not in seen_blacklists:
+                print(f"[_load_files] Blacklist: {len(blacklist)} mẫu bị loại từ {blacklist_file_found}")
+                seen_blacklists.add(blacklist_file_found)
+        else:
+            print(f"[_load_files] CẢNH BÁO: Không tìm thấy missing_skeletons.txt cho {d} → không lọc missing samples!")
 
         npy_files  = glob.glob(os.path.join(d, '*.npy'))
         skel_files = glob.glob(os.path.join(d, '*.skeleton'))
@@ -159,11 +204,15 @@ def _load_files(data_dirs):
     return all_paths
 
 
+
 def _load_skeleton(path):
     """Helper: đọc một file (.npy hoặc .skeleton) trả về [T, 150]."""
     if path.endswith('.skeleton'):
-        raw = read_ntu_skeleton(path) # [T, 2, 25, 3]
+        raw = read_ntu_skeleton(path) # [T, 4, 25, 3] (Theo bản cập nhật mới)
         if raw is None: return None
+        # FALLBACK: Nếu Dataloader bắt buộc phải đọc trực tiếp file raw (không qua Denoising)
+        # thì ta chỉ ép nó về [T, 2, 25, 3] bằng cách bốc đại 2 ID đầu tiên để tránh lỗi shape.
+        raw = raw[:, :2, :, :]
         # Chuẩn hóa Hip-centered: Mỗi người (b) bám theo cột sống của chính nó
         root = raw[:, :, 0:1, :] # [T, 2, 1, 3]
         raw_centered = raw - root
@@ -194,9 +243,11 @@ class SJEPA_UnsupervisedDataset(Dataset):
     - Nếu không truyền (None), dùng toàn bộ (hành vi cũ).
     """
     def __init__(self, data_path, max_frames=120, mask_ratio=0.9,
-                 protocol=None, num_classes=None, **kwargs):
+                 protocol=None, num_classes=None, segment_length=4, target_dataset='ntu120', **kwargs):
         self.max_frames = max_frames
         self.mask_ratio = mask_ratio
+        self.segment_length = segment_length
+        self.target_dataset = target_dataset
         data_dirs = [data_path] if isinstance(data_path, str) else data_path
         all_paths = _load_files(data_dirs)
 
@@ -204,7 +255,7 @@ class SJEPA_UnsupervisedDataset(Dataset):
         if protocol is not None:
             all_paths = self._filter_pretrain(all_paths, protocol, num_classes)
             print(f"[SJEPA_UnsupervisedDataset] Protocol={protocol.upper()}, "
-                  f"num_classes={num_classes} → chỉ dùng TRAIN split.")
+                  f"target_dataset={self.target_dataset} → chỉ dùng TRAIN split.")
 
         self.data_paths = all_paths
         print(f"[SJEPA_UnsupervisedDataset] Nạp {len(self.data_paths)} file "
@@ -212,38 +263,44 @@ class SJEPA_UnsupervisedDataset(Dataset):
 
     def _filter_pretrain(self, all_paths, protocol, num_classes):
         """
-        Chỉ giữ lại các file thuộc TRAINING SPLIT của protocol.
-        Logic giống `NTUActionDataset._filter_by_protocol` (split='train').
-        Nếu num_classes=60: loại bỏ các action A061 – A120 (chỉ dùng NTU-60).
+        Lọc dữ liệu Pre-train KHÔNG BỊ DATA LEAK, tối đa hóa lượng dữ liệu.
         """
         filtered = []
         for path in all_paths:
             fname = os.path.basename(path)
 
-            # Lọc số lượng action class (phân biệt NTU-60 và NTU-120)
-            if num_classes is not None:
-                action_match = re.search(r'A(\d{3})', fname)
-                if not action_match:
-                    continue
-                action_id = int(action_match.group(1))
-                if action_id > num_classes:
-                    continue
+            # 1. Bóc tách thông tin từ tên file
+            action_match = re.search(r'A(\d{3})', fname)
+            if not action_match: continue
+            action_id = int(action_match.group(1))
 
-            # Lọc theo protocol
-            if protocol == 'xsub':
-                subject_id = extract_subject_id(path)
-                if subject_id is None or subject_id not in XSUB_TRAIN_SUBJECTS:
-                    continue
-            elif protocol == 'xview':
-                m = re.search(r'C(\d{3})', fname)
-                if not m or int(m.group(1)) not in {2, 3}:
-                    continue
-            elif protocol == 'xset':
-                m = re.search(r'S(\d{3})', fname)
-                if not m or int(m.group(1)) % 2 != 0:
-                    continue
-            else:
-                raise ValueError(f"Protocol '{protocol}' không hợp lệ. Chọn: xsub | xview | xset")
+            # Nếu user cấu hình giới hạn class (ví dụ num_classes=60), ta bỏ qua các class vượt ngưỡng
+            if num_classes is not None and action_id > num_classes:
+                continue
+
+            # 2. LOGIC CHẶN LEAKAGE CHO TỪNG PROTOCOL
+            # NẾU target_dataset == 'ntu120': Chặn leakage cho TẤT CẢ các hành động từ 1 đến 120
+            # NẾU target_dataset == 'ntu60': Chỉ chặn leakage cho hành động <= 60 (Mẹo hút data NTU120)
+            if (self.target_dataset == 'ntu120') or (action_id <= 60):
+                if protocol == 'xsub':
+                    subject_id = extract_subject_id(path)
+                    # Chỉ lấy các subject thuộc tập Train, vứt tập Test
+                    if subject_id is None or subject_id not in XSUB_TRAIN_SUBJECTS:
+                        continue
+                elif protocol == 'xview':
+                    m = re.search(r'C(\d{3})', fname)
+                    # Chỉ lấy Camera 2, 3 (Train), vứt Camera 1 (Test)
+                    if not m or int(m.group(1)) not in {2, 3}:
+                        continue
+                elif protocol == 'xset':
+                    m = re.search(r'S(\d{3})', fname)
+                    # Chỉ lấy Setup chẵn (Train), lẻ (Test)
+                    if not m or int(m.group(1)) % 2 != 0:
+                        continue
+            
+            # ĐIỂM SÁNG: Nếu target_dataset='ntu60' và action_id > 60, code sẽ nhảy qua khối IF trên
+            # và được append thẳng vào tập Train bất kể nó là Camera 1 hay Subject bao nhiêu.
+            # Vì tập Test của NTU-60 không bao giờ chứa các hành động từ 61-120!
 
             filtered.append(path)
         return filtered
@@ -270,7 +327,11 @@ class SJEPA_UnsupervisedDataset(Dataset):
         skeleton = temporal_resize(skeleton, self.max_frames)
 
         # Motion-aware Masking cộng dồn biến thiên trên cả 2 thân (150 tọa độ)
-        target_idx, context_idx = motion_aware_masking(skeleton, self.mask_ratio)
+        target_idx, context_idx = motion_aware_masking(
+            skeleton,
+            mask_ratio=self.mask_ratio,
+            segment_length=self.segment_length
+        )
 
         # Tạo Student view bằng Geometric Transformation (áp dụng chung 2 body qua trick reshape)
         skel_3d = skeleton.reshape(self.max_frames * 2, 25, 3)
@@ -300,17 +361,20 @@ class NTUActionDataset(Dataset):
     Hỗ trợ giao thức chuẩn: X-Sub và X-View.
     Áp dụng bilinear resize (đúng theo bài báo) thay vì zero padding.
     """
-    def __init__(self, data_path, max_frames=120, split='train', protocol='xsub'):
+    def __init__(self, data_path, max_frames=120, split='train', protocol='xsub', modality='joint'):
         """
         Args:
             data_path: str hoặc list đường dẫn đến thư mục chứa file skeleton.
             max_frames: Số frames sau khi resize (mặc định 120 theo bài báo).
             split:    'train' hoặc 'test'.
             protocol: 'xsub' (Cross-Subject) hoặc 'xview' (Cross-View).
+            modality: 'joint' | 'bone' | 'velocity'  (default: 'joint')
         """
         self.max_frames = max_frames
         self.split = split
         self.protocol = protocol
+        self.modality = modality
+        self.disable_aug = False  # Bật bởi finetune.py ở 20 epoch cuối
 
         data_dirs = [data_path] if isinstance(data_path, str) else data_path
         all_paths = _load_files(data_dirs)
@@ -376,12 +440,12 @@ class NTUActionDataset(Dataset):
         # -----------------------------------------------------------------
         # TEMPORAL CROP - ĐÚNG CHUẨN BÀI BÁO S-JEPA ECCV 2024
         # -----------------------------------------------------------------
-        if self.split == 'train':
+        if self.split == 'train' and not self.disable_aug:
             # TRAIN: Random crop [0.5, 1.0] (Data Augmentation mạnh để chống Overfit)
             crop_ratio = np.random.uniform(0.5, 1.0)
             crop_len = max(int(T_raw * crop_ratio), 10)
             start = np.random.randint(0, max(1, T_raw - crop_len + 1))
-        else:
+        else:  # TEST hoặc disable_aug=True: center crop cố định 0.9
             # TEST: Center crop 0.9 cố định (Đảm bảo đánh giá Deterministic)
             crop_ratio = 0.9
             crop_len = max(int(T_raw * crop_ratio), 10)
@@ -393,7 +457,36 @@ class NTUActionDataset(Dataset):
         # Bilinear resize [T_crop, 150] → [max_frames, 150]
         skeleton = temporal_resize(skeleton, self.max_frames)
 
-        # Reshape thành Multiple Subjects: [120, 150] → [120, 2, 75] → [2, 120, 75]
+        # -----------------------------------------------------------------
+        # SPATIAL AUGMENTATION - Đập tan Overfitting
+        # -----------------------------------------------------------------
+        if self.split == 'train' and not self.disable_aug:
+            from src.datasets.transforms import geometric_transformation
+            skel_3d = skeleton.reshape(self.max_frames * 2, 25, 3)
+            skeleton = geometric_transformation(skel_3d)
+            skeleton = skeleton.reshape(self.max_frames, 150)
+
+        # Reshape: [120, 150] → [120, 2, 25, 3]
+        skeleton = skeleton.reshape(self.max_frames, 2, 25, 3)
+
+        # ------------------------------------------------------------------
+        # MULTI-STREAM: chuyển đổi sang Bone hoặc Velocity nếu cần
+        # ------------------------------------------------------------------
+        if self.modality == 'velocity':
+            vel = np.zeros_like(skeleton)
+            vel[1:] = skeleton[1:] - skeleton[:-1]   # Δpos theo thời gian
+            skeleton = vel
+        elif self.modality == 'bone':
+            # Vector nối khớp con tới khớp cha (chuẩn NTU RGB+D 25 khớp)
+            ntu_parents = [0, 0, 1, 2, 20, 4, 5, 6, 20, 8, 9, 10,
+                           0, 12, 13, 14, 0, 16, 17, 18, 1, 22, 21, 24, 11]
+            bone = np.zeros_like(skeleton)
+            for j in range(25):
+                bone[:, :, j, :] = skeleton[:, :, j, :] - skeleton[:, :, ntu_parents[j], :]
+            skeleton = bone
+        # 'joint': giữ nguyên, không làm gì thêm
+
+        # Trả về tensor [2, 120, 75]
         skeleton = skeleton.reshape(self.max_frames, 2, 75)
         skeleton = np.transpose(skeleton, (1, 0, 2))
 

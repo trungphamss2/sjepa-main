@@ -7,7 +7,6 @@ import torch.nn as nn
 from src.components.masks.utils import apply_masks
 from src.utils.modules import Block
 from src.utils.patch_embed import SkeletonEmbed
-from src.utils.pos_embs import get_1d_sincos_pos_embed
 from src.utils.tensors import trunc_normal_
 
 class VisionTransformer(nn.Module):
@@ -28,6 +27,7 @@ class VisionTransformer(nn.Module):
         init_std=0.02,
         out_layers=None,
         use_sdpa=True,
+        segment_length=4,
         **kwargs
     ):
         super().__init__()
@@ -35,14 +35,17 @@ class VisionTransformer(nn.Module):
         self.num_heads = num_heads
         self.out_layers = out_layers
         self.num_frames = num_frames
+        self.segment_length = segment_length
+        self.num_segments = num_frames // segment_length
 
-        # 1. Skeleton Embedding (Linear Projection)
-        self.patch_embed = SkeletonEmbed(input_dim=skel_input_dim, embed_dim=embed_dim)
-        self.num_patches = num_frames
-
-        # 2. Positional Embedding (1D Sincos)
-        self.pos_embed = nn.Parameter(torch.zeros(1, self.num_patches, embed_dim), requires_grad=False)
-        self._init_pos_embed(self.pos_embed.data)
+        # 1. Skeleton Embedding with learnable spatial+temporal positional embeddings.
+        self.patch_embed = SkeletonEmbed(
+            input_dim=skel_input_dim,
+            embed_dim=embed_dim,
+            num_frames=num_frames,
+            segment_length=segment_length,
+        )
+        self.num_patches = self.num_segments * self.patch_embed.num_joints
 
         # 3. Attention Blocks
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, depth)]
@@ -63,11 +66,6 @@ class VisionTransformer(nn.Module):
         self.init_std = init_std
         self.apply(self._init_weights)
 
-    def _init_pos_embed(self, pos_embed):
-        embed_dim = pos_embed.size(-1)
-        sincos = get_1d_sincos_pos_embed(embed_dim, self.num_frames, cls_token=False)
-        pos_embed.copy_(torch.from_numpy(sincos).float().unsqueeze(0))
-
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
             trunc_normal_(m.weight, std=self.init_std)
@@ -80,7 +78,6 @@ class VisionTransformer(nn.Module):
             masks = [masks]
         
         x = self.patch_embed(x)
-        x += self.pos_embed[:, :x.size(1), :]
 
         if masks is not None:
             x = apply_masks(x, masks)
@@ -103,3 +100,12 @@ def vit_small(num_frames=120, **kwargs):
 
 def vit_base(num_frames=120, **kwargs):
     return VisionTransformer(num_frames=num_frames, embed_dim=768, depth=12, num_heads=12, **kwargs)
+
+
+if __name__ == '__main__':
+    # Tạo một mẫu VisionTransformer kiểm tra
+    model = VisionTransformer()
+    print("Mô hình VisionTransformer đã được khởi tạo thành công:")
+    print(model)
+    print("\n===> Số heads của các Attention Blocks:", model.num_heads)
+    print("===> Số chiều của mỗi head (head_dim):", model.embed_dim // model.num_heads)

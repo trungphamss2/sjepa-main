@@ -14,7 +14,7 @@ class SJEPA(nn.Module):
     def __init__(
         self,
         embed_dim=256,
-        num_frames=120,   # Fix: 500 → 120 theo bài báo
+        num_frames=120,
         skel_input_dim=75,
         temp_s=0.1,
         temp_t=0.06,
@@ -24,6 +24,7 @@ class SJEPA(nn.Module):
         num_heads=8,
         predictor_depth=5,
         predictor_embed_dim=256,
+        segment_length=4,
         **kwargs
     ):
         super().__init__()
@@ -39,6 +40,7 @@ class SJEPA(nn.Module):
             depth=depth,
             num_heads=num_heads,
             skel_input_dim=skel_input_dim,
+            segment_length=segment_length,
             **kwargs
         )
         
@@ -50,6 +52,7 @@ class SJEPA(nn.Module):
         # 3. Predictor 
         self.predictor = VisionTransformerPredictor(
             num_frames=num_frames,
+            segment_length=segment_length,
             embed_dim=embed_dim,              # Input từ encoder: C_e = 256
             predictor_embed_dim=predictor_embed_dim,  # Bên trong predictor: C_p = 256
             out_embed_dim=embed_dim,          # Output = C_e = 256 để tính Loss

@@ -1,0 +1,43 @@
+# S-JEPA Finetune — NTU-120 | X-Sub Protocol | Bone Stream (Ablation Study)
+# KHỞI TẠO TỪ PRETRAIN S-JEPA gốc (400 epochs) để so sánh đối chứng
+task: "NTU-120 Action Classification - Cross Subject - Bone (Pretrain Init)"
+device: "cuda"
+
+data:
+  paths:
+    - "./DATA/nturgb+d_skeletons"       # NTU-60
+    - "./DATA/nturgb+d120_skeletons"    # NTU-120 (phần mở rộng)
+  max_frames: 120
+  protocol: "xsub"
+  modality: "bone"                      # ← Luồng Bone
+
+model:
+  num_classes: 120
+  embed_dim: 256
+  segment_length: 4
+  # KHỞI TẠO TỪ PRETRAIN GỐC (Ablation Study)
+  pretrained_path: "checkpoints/pretrain_ntu120_xsub/sjepa_pro_ep400.pth"
+  dropout: 0.0
+  min_pretrained_match_ratio: 0.9
+
+training:
+  epochs: 100                           # Cần đủ 100 epochs do xuất phát từ Pretrain chưa phân loại
+  batch_size: 64
+  grad_accum_steps: 4                   # Effective batch size = 256
+  lr: 3.0e-4                            # Base LR tiêu chuẩn từ Pretrain -> Finetune
+  final_lr: 1.0e-5
+  layer_decay: 0.80
+  weight_decay: 0.05
+  mixup: 0.1
+  label_smoothing: 0.1
+  drop_path: 0.1
+  save_every: 10
+  warmup_epochs: 5                      # Warmup 5 epochs tiêu chuẩn
+  no_aug_last_epochs: 10                # Bật No-Aug 10 epoch cuối (đã sửa lỗi dataloader)
+  early_stopping_patience: 0
+  num_workers: 8
+  pin_memory: true
+
+wandb:
+  project: "ntu-classifier"
+  name: "finetune_NTU120_XSub_bone_pretrain"

@@ -1,0 +1,43 @@
+# S-JEPA Finetune — NTU-120 | X-Sub Protocol
+# Sử dụng Foundation Model PRETRAINED trên NTU-120 (400 epochs)
+task: "NTU-120 Action Classification - Cross Subject"
+device: "cuda"
+
+data:
+  paths:
+    - "./DATA/nturgb+d_skeletons"       # NTU-60
+    - "./DATA/nturgb+d120_skeletons"    # NTU-120 (phần mở rộng)
+  max_frames: 120
+  protocol: "xsub"
+  modality: "joint"   # ← đổi thành 'bone' hoặc 'velocity' khi finetune luồng khác
+
+model:
+  num_classes: 120                                   # NTU-120 có 120 hành động
+  embed_dim: 256
+  segment_length: 4
+  # QUAN TRỌNG: Trỏ tới Checkpoint NTU-120 XSub vừa train xong
+  pretrained_path: "checkpoints/pretrain_ntu120_xsub/sjepa_pro_ep400.pth"
+  dropout: 0.0                                       # Tắt Dropout để mô hình bung hết sức mạnh phân loại
+  min_pretrained_match_ratio: 0.9
+
+training:
+  epochs: 100
+  batch_size: 64
+  grad_accum_steps: 4  # Effective batch size = 256 (64 x 4)
+  lr: 3.0e-4
+  final_lr: 1.0e-5
+  layer_decay: 0.80
+  weight_decay: 0.05
+  mixup: 0.1                                        # Giảm Mixup để bớt nhiễu ở chặng cuối
+  label_smoothing: 0.1
+  drop_path: 0.1
+  save_every: 20
+  warmup_epochs: 5
+  no_aug_last_epochs: 10                             # 10 epoch cuối để tránh học vẹt (Overfitting)
+  early_stopping_patience: 0
+  num_workers: 8
+  pin_memory: true
+
+wandb:
+  project: "ntu-classifier"
+  name: "finetune_NTU120_XSub_SOTA"
