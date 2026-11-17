@@ -3,7 +3,6 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
 [![PyTorch 2.0+](https://img.shields.io/badge/pytorch-2.0+-red.svg)](https://pytorch.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![ECCV 2024](https://img.shields.io/badge/ECCV-2024-green.svg)](https://eccv.thecvf.com/)
 
 This repository is a PyTorch re-implementation of **S-JEPA (Skeleton-Joint Embedding Predictive Architecture)**, matching the specifications of the **ECCV 2024** paper on self-supervised action recognition from 3D skeleton sequences.
 
